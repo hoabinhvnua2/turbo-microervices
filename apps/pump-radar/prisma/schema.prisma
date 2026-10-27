@@ -1,0 +1,138 @@
+// Pump Radar — Feature Store (TimescaleDB)
+// Chú ý: hypertable được tạo bằng raw SQL migration (Prisma không tự làm được).
+// Xem migration 0001_initial để biết lệnh create_hypertable.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Universe ────────────────────────────────────────────────────────────────
+
+model Coin {
+  symbol         String   @id
+  name           String
+  exchangeSymbol String?
+  chain          String?           // "EVM" | "Solana" | "privacy" | "other"
+  categories     String[]          // taxonomy chuẩn hóa cho sector rotation
+  athPrice       Float?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model UniverseSnapshot {
+  id         String   @id @default(cuid())
+  date       DateTime
+  symbol     String
+  rank       Int
+  marketCap  Float
+
+  @@unique([date, symbol])
+  @@index([date])
+}
+
+// ─── Feature Store (WRITE SIDE — point-in-time, long-format) ─────────────────
+
+model Feature {
+  id         String   @id @default(cuid())
+  symbol     String
+  group      String                // "market"|"onchain"|"social"|"fundamental"|"derivatives"
+  name       String                // "rsVsBtc" | "oiAccel" | ...
+  value      Float
+  confidence String   @default("high")  // "high" | "low" (degrade mềm từ collector)
+  eventDate  DateTime              // ngày dữ liệu thuộc về (thường = D)
+  asOf       DateTime              // thời điểm biết được giá trị này (point-in-time key)
+  ingestedAt DateTime @default(now())
+
+  // Idempotent upsert: cùng (symbol, name, eventDate, asOf) → update thay vì insert
+  @@unique([symbol, name, eventDate, asOf])
+  // Index truy vấn point-in-time: "feature mới nhất as-of D"
+  @@index([symbol, name, asOf])
+  @@index([eventDate])
+}
+// NOTE: chạy migration SQL sau để tạo hypertable:
+//   SELECT create_hypertable('"Feature"', 'asOf', if_not_exists => TRUE);
+
+// ─── Feature Store (READ SIDE — wide-format, per run) ────────────────────────
+
+model FeatureSnapshot {
+  id         String   @id @default(cuid())
+  symbol     String
+  scoredAt   DateTime                // ngày D của pipeline run
+  features   Json                    // { rsVsBtc: 0.82, oiAccel: 0.91, ... } đã normalize
+  confidence String   @default("high")
+
+  @@unique([symbol, scoredAt])
+  @@index([scoredAt])
+}
+
+// ─── Price Data ───────────────────────────────────────────────────────────────
+
+model PriceCandle {
+  id          String   @id @default(cuid())
+  symbol      String
+  interval    String                // "1d" | "1h"
+  openTime    DateTime
+  open        Float
+  high        Float
+  low         Float
+  close       Float
+  quoteVolume Float                 // USDT volume (cross-coin comparable)
+
+  @@unique([symbol, interval, openTime])
+  @@index([symbol, openTime])
+}
+// NOTE: SELECT create_hypertable('"PriceCandle"', 'openTime', if_not_exists => TRUE);
+
+// ─── Scoring ──────────────────────────────────────────────────────────────────
+
+model ModelConfig {
+  version      String   @id
+  weights      Json                  // { technical:0.25, derivatives:0.15, ... }
+  thresholds   Json                  // { fire:75, minRegimeFactor:0.5, ... }
+  cooldownDays Int      @default(7)
+  active       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+}
+
+model Score {
+  id               String   @id @default(cuid())
+  symbol           String
+  date             DateTime
+  pumpScore        Float
+  technicalScore   Float
+  derivativesScore Float
+  onchainScore     Float
+  narrativeScore   Float
+  fundamentalScore Float
+  regimeFactor     Float
+  rank             Int
+  confidence       String            // "high" | "low"
+  modelVersion     String
+  reasons          Json              // ReasonItem[] — explainability
+
+  @@unique([symbol, date, modelVersion])
+  @@index([date, pumpScore])
+}
+
+model Signal {
+  id            String    @id @default(cuid())
+  symbol        String
+  firedAt       DateTime  @default(now())
+  pumpScore     Float
+  severity      String    @default("medium")  // "low"|"medium"|"high"
+  reason        String
+  cooldownUntil DateTime?
+  status        String    @default("open")    // "open"|"played_out"|"expired"|"invalidated"
+  // Outcome loop
+  evaluatedAt   DateTime?
+  forwardReturn Float?
+  outcome       String?                       // "hit" | "miss"
+
+  @@index([symbol, status])
+  @@index([firedAt])
+}

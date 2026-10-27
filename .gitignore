@@ -1,0 +1,14 @@
+node_modules
+dist
+.next
+out
+.turbo
+coverage
+*.log
+.env
+.env.local
+!.env.example
+.DS_Store
+
+# Phase 0 validation data (local only — không commit raw market data)
+apps/pump-radar/validation-data/
