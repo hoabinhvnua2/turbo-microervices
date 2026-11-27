@@ -4,6 +4,9 @@
 
 generator client {
   provider = "prisma-client-js"
+  // Output riêng theo app — tránh đè chung node_modules/.prisma/client với
+  // user-service (hai schema khác nhau). Import qua '../generated/prisma'.
+  output   = "../src/generated/prisma"
 }
 
 datasource db {
@@ -53,6 +56,8 @@ model Feature {
   // Index truy vấn point-in-time: "feature mới nhất as-of D"
   @@index([symbol, name, asOf])
   @@index([eventDate])
+  // H-2: getActiveSymbolsAsOf lọc theo asOf-range (không có symbol leading)
+  @@index([asOf])
 }
 // NOTE: chạy migration SQL sau để tạo hypertable:
 //   SELECT create_hypertable('"Feature"', 'asOf', if_not_exists => TRUE);
@@ -122,6 +127,7 @@ model Score {
 model Signal {
   id            String    @id @default(cuid())
   symbol        String
+  dateD         DateTime                      // H-4: ngày D canonical (UTC-midnight) — idempotency key
   firedAt       DateTime  @default(now())
   pumpScore     Float
   severity      String    @default("medium")  // "low"|"medium"|"high"
@@ -133,6 +139,8 @@ model Signal {
   forwardReturn Float?
   outcome       String?                       // "hit" | "miss"
 
+  // H-4: một coin chỉ 1 signal / ngày D → retry/race không tạo trùng
+  @@unique([symbol, dateD])
   @@index([symbol, status])
   @@index([firedAt])
 }

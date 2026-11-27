@@ -1,11 +1,21 @@
 import 'server-only';
+import { getAuthToken } from './session';
 import type {
+  AuthResponseDto,
+  LoginInput,
+  RegisterInput,
   CreateUserInput,
   UserDto,
   ScoreDto,
   SignalDto,
   WatchlistItemDto,
   AlertConfigDto,
+  MonitorMetricsDto,
+  CollectorHealthDto,
+  ModelConfigDto,
+  DataGapDto,
+  OutlierDto,
+  PrecisionMetricDto,
 } from '@repo/contracts';
 
 const GATEWAY_URL = process.env.GATEWAY_URL ?? 'http://localhost:4000';
@@ -19,12 +29,29 @@ export class ApiError extends Error {
   }
 }
 
+const REQUEST_TIMEOUT_MS = 8000;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${GATEWAY_URL}/api${path}`, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
-    cache: 'no-store',
-  });
+  // Attach the session token (if any) so guarded gateway routes authenticate.
+  const token = await getAuthToken();
+  let res: Response;
+  try {
+    res = await fetch(`${GATEWAY_URL}/api${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init?.headers,
+      },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (e) {
+    if (e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      throw new ApiError(504, 'Gateway timeout');
+    }
+    throw e;
+  }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { message?: string | string[] };
     const message = Array.isArray(body.message) ? body.message.join(', ') : body.message;
@@ -34,6 +61,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // ─── Auth ───────────────────────────────────────────────────────────────
+  register: (input: RegisterInput) =>
+    request<AuthResponseDto>('/auth/register', { method: 'POST', body: JSON.stringify(input) }),
+  login: (input: LoginInput) =>
+    request<AuthResponseDto>('/auth/login', { method: 'POST', body: JSON.stringify(input) }),
+
   listUsers: () => request<UserDto[]>('/users'),
   createUser: (input: CreateUserInput) =>
     request<UserDto>('/users', { method: 'POST', body: JSON.stringify(input) }),
@@ -43,35 +76,46 @@ export const api = {
   listScores: (limit = 50) => request<ScoreDto[]>(`/coins?limit=${limit}`),
   getScore: (symbol: string) => request<ScoreDto>(`/coins/${encodeURIComponent(symbol)}`),
   listSignals: (limit = 20, status?: string) =>
-    request<SignalDto[]>(`/signals?limit=${limit}${status ? `&status=${encodeURIComponent(status)}` : ''}`),
-  getPrecision: () =>
-    request<{ precision10: number; totalSignals: number; hits: number }>('/metrics/precision'),
+    request<SignalDto[]>(
+      `/signals?limit=${limit}${status ? `&status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  getPrecision: () => request<PrecisionMetricDto>('/metrics/precision'),
 
   // ─── Phase 5 Monitoring ───────────────────────────────────────────────────
   getMonitorMetrics: (driftDays = 14) =>
-    request<{
-      windows: Array<{ label: string; days: number | null; total: number; hits: number; precision: number; lift: number }>;
-      featureDrift: Array<{ feature: string; currentMean: number; prevMean: number; meanShift: number; driftPct: number }>;
-    }>(`/metrics/monitor?driftDays=${driftDays}`),
+    request<MonitorMetricsDto>(`/metrics/monitor?driftDays=${driftDays}`),
   getCollectorHealth: (days = 7, expected = 60) =>
-    request<Array<{ date: string; expectedSymbols: number; foundSymbols: number; coveragePct: number; isHealthy: boolean }>>
-      (`/metrics/health?days=${days}&expected=${expected}`),
-  listModelConfigs: () =>
-    request<Array<{ version: string; active: boolean; cooldownDays: number; createdAt: string }>>('/model-config'),
-  createModelConfig: (body: { version: string; weights?: Record<string, number>; cooldownDays?: number }) =>
-    request<{ version: string; active: boolean }>('/model-config', { method: 'POST', body: JSON.stringify(body) }),
+    request<CollectorHealthDto[]>(`/metrics/health?days=${days}&expected=${expected}`),
+  listModelConfigs: () => request<ModelConfigDto[]>('/model-config'),
+  createModelConfig: (body: {
+    version: string;
+    weights?: Record<string, number>;
+    cooldownDays?: number;
+  }) =>
+    request<{ version: string; active: boolean }>('/model-config', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   activateModelConfig: (version: string) =>
-    request<{ version: string; active: boolean }>(`/model-config/${encodeURIComponent(version)}/activate`, { method: 'POST' }),
+    request<{ version: string; active: boolean }>(
+      `/model-config/${encodeURIComponent(version)}/activate`,
+      { method: 'POST' },
+    ),
   compareModelVersions: (versionA: string, versionB: string) =>
-    request<{ winner: string; liftDelta: number; a: { total: number; precision: number }; b: { total: number; precision: number } }>(
+    request<{
+      winner: string;
+      liftDelta: number;
+      a: { total: number; precision: number };
+      b: { total: number; precision: number };
+    }>(
       `/model-config/compare?versionA=${encodeURIComponent(versionA)}&versionB=${encodeURIComponent(versionB)}`,
     ),
   getDataGaps: (from: string, to: string) =>
-    request<Array<{ date: string; featureCount: number; isGap: boolean }>>(
+    request<DataGapDto[]>(
       `/metrics/quality/gaps?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
     ),
   getOutliers: (feature: string, window = 30) =>
-    request<Array<{ id: string; symbol: string; feature: string; value: number; zScore: number; date: string }>>(
+    request<OutlierDto[]>(
       `/metrics/quality/outliers?feature=${encodeURIComponent(feature)}&window=${window}`,
     ),
 
@@ -91,7 +135,11 @@ export const api = {
     request<AlertConfigDto | null>(
       `/users/${encodeURIComponent(userId)}/watchlist/${encodeURIComponent(symbol)}/alert-config`,
     ),
-  upsertAlertConfig: (userId: string, symbol: string, config: { minPumpScore?: number; isActive?: boolean }) =>
+  upsertAlertConfig: (
+    userId: string,
+    symbol: string,
+    config: { minPumpScore?: number; isActive?: boolean },
+  ) =>
     request<AlertConfigDto>(
       `/users/${encodeURIComponent(userId)}/watchlist/${encodeURIComponent(symbol)}/alert-config`,
       { method: 'PUT', body: JSON.stringify(config) },

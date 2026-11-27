@@ -1,9 +1,26 @@
 import { describe, it, expect } from 'vitest';
 import {
-  mean, std, zscore, sigmoid, percentileRank, normalizeFeature,
-  smaAt, returnAt, bollingerWidthAt, rsVsBtcAt, atrPctAt,
-  computeRegimeFactor, volSurgeAt, volAccelAt, breakoutDistAt,
-  bbSqueezeAt, oiAccelAt, sectorRsAt, computeSectorMeans,
+  mean,
+  std,
+  zscore,
+  sigmoid,
+  percentileRank,
+  normalizeFeature,
+  smaAt,
+  returnAt,
+  bollingerWidthAt,
+  rsVsBtcAt,
+  atrPctAt,
+  computeRegimeFactor,
+  volSurgeAt,
+  volAccelAt,
+  breakoutDistAt,
+  bbSqueezeAt,
+  oiAccelAt,
+  sectorRsAt,
+  computeSectorMeans,
+  ma200ReclaimAt,
+  mcVsAthAt,
 } from '../indicators.js';
 
 // ─── mean ────────────────────────────────────────────────────────────────────
@@ -98,7 +115,14 @@ describe('returnAt', () => {
     expect(returnAt(s, 2, 2)).toBeCloseTo(0.21);
   });
   it('không đủ data → NaN', () => expect(returnAt(s, 0, 2)).toBeNaN());
-  it('close=0 → NaN', () => expect(returnAt([0, 0, 0], 2, 2)).toBeNaN());
+  it('mẫu số (prev) = 0 → NaN', () => expect(returnAt([0, 100, 200], 2, 2)).toBeNaN());
+  it('tử số (cur) = 0 với prev > 0 → return -1 (KHÔNG loại nhầm)', () => {
+    expect(returnAt([100, 50, 0], 2, 1)).toBeCloseTo(-1);
+  });
+  it('giá trị âm hữu hạn vẫn tính (không bị falsy loại)', () => {
+    // prev=-5 (hữu hạn, ≠0), cur=-10 → (-10/-5)-1 = 1
+    expect(returnAt([1, -5, -10], 2, 1)).toBeCloseTo(1);
+  });
 });
 
 // ─── bollingerWidthAt ────────────────────────────────────────────────────────
@@ -120,7 +144,7 @@ describe('bollingerWidthAt', () => {
 // ─── rsVsBtcAt ───────────────────────────────────────────────────────────────
 describe('rsVsBtcAt', () => {
   const coin = [100, 110, 121, 133, 146, 161, 177, 195]; // +95% qua 7 ngày
-  const btc  = [100, 101, 102, 103, 104, 105, 106, 107]; // +7%
+  const btc = [100, 101, 102, 103, 104, 105, 106, 107]; // +7%
   it('coin outperform → RS dương', () => {
     const rs = rsVsBtcAt(coin, btc, 7, 7);
     expect(rs).toBeGreaterThan(0);
@@ -176,6 +200,96 @@ describe('volAccelAt', () => {
   });
 });
 
+// ─── breakoutDistAt (S-4) ────────────────────────────────────────────────────
+describe('breakoutDistAt', () => {
+  // highs[0..54] cao nhất = 100; close[55] so với đỉnh cũ (KHÔNG gồm high[55]).
+  const mk = (closeAt55: number, high55: number) => {
+    const highs = Array.from({ length: 56 }, (_, i) => (i < 55 ? 100 : high55));
+    const closes = Array.from({ length: 56 }, () => 90);
+    closes[55] = closeAt55;
+    return { highs, closes };
+  };
+
+  it('close vượt đỉnh cũ → dương (breakout)', () => {
+    const { highs, closes } = mk(110, 999); // high[55]=999 bị bỏ qua
+    expect(breakoutDistAt(closes, highs, 55)).toBeCloseTo(0.1, 5); // 110/100 - 1
+  });
+  it('close chạm đỉnh cũ → 0', () => {
+    const { highs, closes } = mk(100, 50);
+    expect(breakoutDistAt(closes, highs, 55)).toBeCloseTo(0, 5);
+  });
+  it('close dưới đỉnh cũ → âm', () => {
+    const { highs, closes } = mk(80, 50);
+    expect(breakoutDistAt(closes, highs, 55)).toBeCloseTo(-0.2, 5);
+  });
+  it('no-look-ahead: high[i] KHÔNG ảnh hưởng kết quả', () => {
+    const a = mk(110, 101);
+    const b = mk(110, 100000);
+    expect(breakoutDistAt(a.closes, a.highs, 55)).toBeCloseTo(
+      breakoutDistAt(b.closes, b.highs, 55),
+      10,
+    );
+  });
+  it('chưa đủ period bar → NaN', () => {
+    const highs = Array.from({ length: 56 }, () => 100);
+    expect(breakoutDistAt(highs, highs, 54)).toBeNaN();
+  });
+});
+
+// ─── ma200ReclaimAt (S-5) ────────────────────────────────────────────────────
+describe('ma200ReclaimAt', () => {
+  it('close trên SMA200 → dương', () => {
+    const closes = Array.from({ length: 201 }, () => 100);
+    closes[200] = 120; // SMA200 = mean(closes[1..200]) hơi trên 100
+    const v = ma200ReclaimAt(closes, 200);
+    expect(v).toBeGreaterThan(0);
+  });
+  it('chưa đủ 200 bar → NaN', () => {
+    expect(
+      ma200ReclaimAt(
+        Array.from({ length: 50 }, () => 100),
+        49,
+      ),
+    ).toBeNaN();
+  });
+  it('no-look-ahead: chỉ dùng bar ≤ i', () => {
+    const base = Array.from({ length: 220 }, () => 100);
+    const withFuture = [...base];
+    withFuture[210] = 9999; // bar tương lai so với i=200
+    expect(ma200ReclaimAt(base, 200)).toBeCloseTo(ma200ReclaimAt(withFuture, 200), 10);
+  });
+});
+
+// ─── mcVsAthAt (S-5) ─────────────────────────────────────────────────────────
+describe('mcVsAthAt', () => {
+  it('giá = 50% ATH → 0.5', () => expect(mcVsAthAt(50, 100)).toBeCloseTo(0.5));
+  it('giá tại ATH → 0', () => expect(mcVsAthAt(100, 100)).toBeCloseTo(0));
+  it('giá vượt ATH cũ → kẹp 0 (không âm)', () => expect(mcVsAthAt(150, 100)).toBe(0));
+  it('ath ≤ 0 → NaN', () => expect(mcVsAthAt(50, 0)).toBeNaN());
+  it('giá NaN → NaN', () => expect(mcVsAthAt(NaN, 100)).toBeNaN());
+});
+
+// ─── atrPctAt (S-5 — bổ sung test còn thiếu) ─────────────────────────────────
+describe('atrPctAt', () => {
+  it('range cố định → ATR% đúng', () => {
+    // mỗi ngày high-low = 10, close = 100 → TR = 10, ATR = 10, ATR% = 10/100 = 0.1
+    const highs = Array.from({ length: 20 }, () => 105);
+    const lows = Array.from({ length: 20 }, () => 95);
+    const closes = Array.from({ length: 20 }, () => 100);
+    expect(atrPctAt(highs, lows, closes, 15, 14)).toBeCloseTo(0.1, 5);
+  });
+  it('chưa đủ period → NaN', () => {
+    const s = Array.from({ length: 20 }, () => 100);
+    expect(atrPctAt(s, s, s, 10, 14)).toBeNaN();
+  });
+  it('close=0 → NaN', () => {
+    const highs = Array.from({ length: 20 }, () => 5);
+    const lows = Array.from({ length: 20 }, () => 0);
+    const closes = Array.from({ length: 20 }, () => 0);
+    expect(atrPctAt(highs, lows, closes, 15, 14)).toBeNaN();
+  });
+});
+
 // ─── bbSqueezeAt ─────────────────────────────────────────────────────────────
 describe('bbSqueezeAt', () => {
   it('trả về 0.5 khi không đủ lịch sử', () => {
@@ -205,19 +319,19 @@ describe('oiAccelAt', () => {
 describe('sectorRsAt', () => {
   it('coin dẫn đầu sector → dương', () => {
     // coin RS = 0.15, sector mean = 0.05 → sector RS = +0.10
-    expect(sectorRsAt(0.15, [0.05, 0.03, 0.07])).toBeCloseTo(0.10);
+    expect(sectorRsAt(0.15, [0.05, 0.03, 0.07])).toBeCloseTo(0.1);
   });
 
   it('coin tụt hậu sector → âm', () => {
-    expect(sectorRsAt(-0.02, [0.10, 0.12, 0.08])).toBeCloseTo(-0.12);
+    expect(sectorRsAt(-0.02, [0.1, 0.12, 0.08])).toBeCloseTo(-0.12);
   });
 
   it('không có peer → trả 0 (neutral)', () => {
-    expect(sectorRsAt(0.10, [])).toBe(0);
+    expect(sectorRsAt(0.1, [])).toBe(0);
   });
 
   it('tất cả peer NaN → trả 0', () => {
-    expect(sectorRsAt(0.10, [NaN, NaN])).toBe(0);
+    expect(sectorRsAt(0.1, [NaN, NaN])).toBe(0);
   });
 
   it('coinRsVsBtc là NaN → trả NaN', () => {
@@ -228,9 +342,9 @@ describe('sectorRsAt', () => {
 // ─── computeSectorMeans ──────────────────────────────────────────────────────
 describe('computeSectorMeans', () => {
   const rsMap = new Map([
-    ['SOL', 0.10],
+    ['SOL', 0.1],
     ['ADA', 0.06],
-    ['OP', 0.20],
+    ['OP', 0.2],
     ['ARB', 0.16],
     ['UNI', 0.08],
   ]);
@@ -244,14 +358,20 @@ describe('computeSectorMeans', () => {
 
   it('computes mean RS per sector', () => {
     const means = computeSectorMeans(rsMap, sectorMap);
-    expect(means.get('L1')).toBeCloseTo(0.08);   // (0.10+0.06)/2
-    expect(means.get('L2')).toBeCloseTo(0.18);   // (0.20+0.16)/2
+    expect(means.get('L1')).toBeCloseTo(0.08); // (0.10+0.06)/2
+    expect(means.get('L2')).toBeCloseTo(0.18); // (0.20+0.16)/2
     expect(means.get('DeFi')).toBeCloseTo(0.08); // only UNI
   });
 
   it('skips NaN RS values', () => {
-    const rs = new Map([['SOL', NaN], ['ADA', 0.06]]);
-    const sec = new Map([['SOL', 'L1'], ['ADA', 'L1']]);
+    const rs = new Map([
+      ['SOL', NaN],
+      ['ADA', 0.06],
+    ]);
+    const sec = new Map([
+      ['SOL', 'L1'],
+      ['ADA', 'L1'],
+    ]);
     const means = computeSectorMeans(rs, sec);
     expect(means.get('L1')).toBeCloseTo(0.06);
   });

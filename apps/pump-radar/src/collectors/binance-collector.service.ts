@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { DailyCandle, FundingRecord } from '../validate/types';
+import { httpGetJson } from './http';
 
 @Injectable()
 export class BinanceCollectorService {
@@ -8,11 +9,7 @@ export class BinanceCollectorService {
   /** Fetch daily OHLCV klines from Binance spot. */
   async fetchKlines(symbol: string, limit = 365): Promise<DailyCandle[]> {
     const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=1d&limit=${limit}`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`Binance klines ${symbol}: HTTP ${res.status}`);
-    }
-    const raw = (await res.json()) as unknown[][];
+    const raw = await httpGetJson<unknown[][]>(url);
     // Binance kline tuple:
     // [0] openTime, [1] open, [2] high, [3] low, [4] close, [5] baseVol,
     // [6] closeTime, [7] quoteVol, [8..] rest
@@ -25,7 +22,7 @@ export class BinanceCollectorService {
         high: Number(row[2]),
         low: Number(row[3]),
         close: Number(row[4]),
-        volume: Number(row[5]),   // base asset volume
+        volume: Number(row[5]), // base asset volume
         quoteVol: Number(row[7]), // quote volume (USDT)
       } satisfies DailyCandle;
     });
@@ -38,19 +35,14 @@ export class BinanceCollectorService {
    */
   async fetchFundingRates(symbol: string, limit = 100): Promise<FundingRecord[]> {
     const url = `https://fapi.binance.com/fapi/v1/fundingRate?symbol=${symbol}&limit=${limit}`;
-    let res: Response;
+    let raw: { fundingTime: number | string; fundingRate: string }[];
     try {
-      res = await fetch(url);
-    } catch {
-      this.logger.debug(`fetchFundingRates ${symbol}: network error — returning []`);
+      raw = await httpGetJson(url);
+    } catch (err) {
+      // Futures not available for all coins / network error — degrade gracefully
+      this.logger.debug(`fetchFundingRates ${symbol}: ${(err as Error).message} — returning []`);
       return [];
     }
-    if (!res.ok) {
-      // Futures not available for all coins — degrade gracefully
-      this.logger.debug(`fetchFundingRates ${symbol}: HTTP ${res.status} — returning []`);
-      return [];
-    }
-    const raw = (await res.json()) as { fundingTime: number | string; fundingRate: string }[];
 
     // Group by date, compute average rate
     const byDate = new Map<string, number[]>();

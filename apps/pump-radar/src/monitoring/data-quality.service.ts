@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { clampWindowDays } from '../scoring/scoring.service';
 
 export interface DataGapDay {
-  date: string;          // "YYYY-MM-DD"
-  featureCount: number;  // 0 = no ingest ran
-  isGap: boolean;        // featureCount < MIN_FEATURES_PER_DAY
+  date: string; // "YYYY-MM-DD"
+  featureCount: number; // 0 = no ingest ran
+  isGap: boolean; // featureCount < MIN_FEATURES_PER_DAY
 }
 
 export interface OutlierItem {
@@ -18,8 +19,16 @@ export interface OutlierItem {
 
 /** Minimum features expected per day for a healthy pipeline run. */
 const MIN_FEATURES_PER_DAY = 60;
-/** Z-score threshold above which a value is considered an outlier. */
+/** (Robust) z-score threshold above which a value is considered an outlier. */
 const OUTLIER_Z_THRESHOLD = 3;
+
+/** Median of a numeric array (copy-sort, không mutate input). Trả NaN nếu rỗng. */
+function median(arr: number[]): number {
+  if (arr.length === 0) return NaN;
+  const sorted = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
 
 @Injectable()
 export class DataQualityService {
@@ -33,12 +42,12 @@ export class DataQualityService {
    */
   async getDataGapReport(fromDate: Date, toDate: Date): Promise<DataGapDay[]> {
     const result: DataGapDay[] = [];
-    const cursor = new Date(Date.UTC(
-      fromDate.getUTCFullYear(), fromDate.getUTCMonth(), fromDate.getUTCDate(),
-    ));
-    const end = new Date(Date.UTC(
-      toDate.getUTCFullYear(), toDate.getUTCMonth(), toDate.getUTCDate(),
-    ));
+    const cursor = new Date(
+      Date.UTC(fromDate.getUTCFullYear(), fromDate.getUTCMonth(), fromDate.getUTCDate()),
+    );
+    const end = new Date(
+      Date.UTC(toDate.getUTCFullYear(), toDate.getUTCMonth(), toDate.getUTCDate()),
+    );
 
     while (cursor <= end) {
       const dayEnd = new Date(cursor.getTime() + 86_400_000);
@@ -68,7 +77,7 @@ export class DataQualityService {
    * @param windowDays   - rolling window size in days (default 30)
    */
   async detectOutliers(featureName: string, windowDays = 30): Promise<OutlierItem[]> {
-    const since = new Date(Date.now() - windowDays * 86_400_000);
+    const since = new Date(Date.now() - clampWindowDays(windowDays) * 86_400_000);
     const rows = await this.prisma.feature.findMany({
       where: { name: featureName, asOf: { gte: since } },
       select: { id: true, symbol: true, name: true, value: true, eventDate: true },
@@ -77,12 +86,21 @@ export class DataQualityService {
 
     if (rows.length < 2) return [];
 
+    // Robust z-score (median + MAD) thay vì mean/std: median/MAD KHÔNG bị chính outlier
+    // kéo lệch (mean/std gồm cả outlier → che chính nó). Khi MAD=0 (đa số trùng giá trị)
+    // fallback sang mean-absolute-deviation để vẫn phát hiện 1 giá trị cực trị.
     const values = rows.map((r) => r.value);
-    const mean = values.reduce((s, v) => s + v, 0) / values.length;
-    const variance = values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length;
-    const std = Math.sqrt(variance);
+    const med = median(values);
+    const mad = median(values.map((v) => Math.abs(v - med)));
 
-    if (std === 0) return [];
+    let robustZ: (v: number) => number;
+    if (mad > 0) {
+      robustZ = (v) => (0.6745 * (v - med)) / mad;
+    } else {
+      const meanAd = values.reduce((s, v) => s + Math.abs(v - med), 0) / values.length;
+      if (meanAd === 0) return []; // mọi giá trị bằng nhau → không có outlier
+      robustZ = (v) => (v - med) / (1.253314 * meanAd);
+    }
 
     return rows
       .map((r) => ({
@@ -90,10 +108,11 @@ export class DataQualityService {
         symbol: r.symbol,
         feature: r.name,
         value: r.value,
-        zScore: (r.value - mean) / std,
-        date: r.eventDate instanceof Date
-          ? r.eventDate.toISOString().slice(0, 10)
-          : String(r.eventDate).slice(0, 10),
+        zScore: robustZ(r.value),
+        date:
+          r.eventDate instanceof Date
+            ? r.eventDate.toISOString().slice(0, 10)
+            : String(r.eventDate).slice(0, 10),
       }))
       .filter((r) => Math.abs(r.zScore) > OUTLIER_Z_THRESHOLD);
   }
@@ -110,7 +129,7 @@ export class DataQualityService {
     const row = await this.prisma.feature.findUnique({ where: { id: featureId } });
     if (!row) throw new Error(`Feature ${featureId} not found`);
 
-    const since = new Date(Date.now() - windowDays * 86_400_000);
+    const since = new Date(Date.now() - clampWindowDays(windowDays) * 86_400_000);
     const peers = await this.prisma.feature.findMany({
       where: { name: featureName, asOf: { gte: since }, id: { not: featureId } },
       select: { value: true },

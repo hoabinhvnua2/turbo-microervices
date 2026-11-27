@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { RpcException } from '@nestjs/microservices';
-import type { Watchlist, AlertConfig } from '@prisma/client';
+import type { Watchlist, AlertConfig } from '../generated/prisma';
 import {
   type RpcErrorPayload,
   type WatchlistItemDto,
@@ -79,19 +79,28 @@ export class WatchlistService {
 
   async upsertAlertConfig(input: UpsertAlertConfigInput): Promise<AlertConfigDto> {
     const symbol = input.symbol.toUpperCase();
-    const config = await this.prisma.alertConfig.upsert({
-      where: { userId_symbol: { userId: input.userId, symbol } },
-      create: {
-        userId: input.userId,
-        symbol,
-        minPumpScore: input.minPumpScore ?? 75,
-        isActive: input.isActive ?? true,
-      },
-      update: {
-        ...(input.minPumpScore !== undefined ? { minPumpScore: input.minPumpScore } : {}),
-        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-      },
-    });
-    return toAlertConfigDto(config);
+    try {
+      const config = await this.prisma.alertConfig.upsert({
+        where: { userId_symbol: { userId: input.userId, symbol } },
+        create: {
+          userId: input.userId,
+          symbol,
+          minPumpScore: input.minPumpScore ?? 75,
+          isActive: input.isActive ?? true,
+        },
+        update: {
+          ...(input.minPumpScore !== undefined ? { minPumpScore: input.minPumpScore } : {}),
+          ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        },
+      });
+      return toAlertConfigDto(config);
+    } catch (e: any) {
+      // FK violation: userId references a non-existent user. Map to 404 like add(),
+      // otherwise the raw error surfaces as a 502 at the gateway.
+      if (e?.code === 'P2003') {
+        throw rpcError(HttpStatus.NOT_FOUND, `User ${input.userId} not found`);
+      }
+      throw e;
+    }
   }
 }

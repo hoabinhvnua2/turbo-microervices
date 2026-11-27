@@ -1,27 +1,40 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { DEFAULT_MODEL_CONFIG } from '@repo/scoring-core';
 import type { ScoreDto, SignalDto } from '@repo/contracts';
 
 export interface PrecisionWindow {
-  label: string;    // "7d" | "14d" | "30d" | "60d" | "all"
+  label: string; // "7d" | "14d" | "30d" | "60d" | "all"
   days: number | null;
   total: number;
   hits: number;
   precision: number;
-  lift: number;     // precision / baseRate (baseRate = 0.0775 from P0)
+  lift: number; // precision / baseRate (baseRate = 0.0775 from P0)
 }
 
 export interface FeatureDriftItem {
   feature: string;
   currentMean: number;
   prevMean: number;
-  meanShift: number;   // current - prev (normalised units)
-  driftPct: number;    // abs shift / prev if nonzero
+  meanShift: number; // current - prev (normalised units)
+  driftPct: number; // abs shift / prev if nonzero
 }
 
 export interface MonitorMetrics {
   windows: PrecisionWindow[];
   featureDrift: FeatureDriftItem[];
+}
+
+/** M-2: clamp a user-supplied list limit to a safe range, guarding DoS/OOM. */
+export function clampLimit(limit: number, min = 1, max = 100): number {
+  if (!Number.isFinite(limit)) return min;
+  return Math.min(Math.max(Math.trunc(limit), min), max);
+}
+
+/** M-2: clamp a user-supplied day/window count to a safe range. */
+export function clampWindowDays(days: number, min = 1, max = 365): number {
+  if (!Number.isFinite(days)) return min;
+  return Math.min(Math.max(Math.trunc(days), min), max);
 }
 
 @Injectable()
@@ -38,9 +51,9 @@ export class ScoringService {
     if (!latest) return [];
 
     const rows = await this.prisma.score.findMany({
-      where: { date: latest.date },
+      where: { date: latest.date, modelVersion: await this.activeModelVersion() },
       orderBy: { pumpScore: 'desc' },
-      take: limit,
+      take: clampLimit(limit),
     });
     return rows.map((s: any) => this.mapScore(s));
   }
@@ -48,7 +61,7 @@ export class ScoringService {
   /** Lấy latest score của một coin cụ thể. */
   async getScoreForSymbol(symbol: string): Promise<ScoreDto | null> {
     const score = await this.prisma.score.findFirst({
-      where: { symbol },
+      where: { symbol, modelVersion: await this.activeModelVersion() },
       orderBy: { date: 'desc' },
     });
     if (!score) return null;
@@ -60,9 +73,21 @@ export class ScoringService {
     const rows = await this.prisma.signal.findMany({
       where: status ? { status } : undefined,
       orderBy: { firedAt: 'desc' },
-      take: limit,
+      take: clampLimit(limit),
     });
     return rows.map((s: any) => this.mapSignal(s));
+  }
+
+  /**
+   * M-3: Version của model đang active để leaderboard không trộn version/trùng
+   * symbol. Fallback về DEFAULT_MODEL_CONFIG.version khi chưa config nào active.
+   */
+  private async activeModelVersion(): Promise<string> {
+    const active = await this.prisma.modelConfig.findFirst({
+      where: { active: true },
+      select: { version: true },
+    });
+    return active?.version ?? DEFAULT_MODEL_CONFIG.version;
   }
 
   /** Tính rolling precision từ các signal đã được evaluate. */
@@ -88,11 +113,14 @@ export class ScoringService {
       { label: '60d', days: 60 },
       { label: 'all', days: null },
     ];
+    const drift = clampWindowDays(driftWindowDays);
 
-    const now = new Date();
+    // M-5(b): anchor windows on the latest fired signal (data clock), not
+    // wall-clock — so a late/retried job does not shift the window boundary.
+    const anchor = await this.signalAnchor();
     const windows: PrecisionWindow[] = await Promise.all(
       WINDOWS.map(async ({ label, days }) => {
-        const since = days ? new Date(now.getTime() - days * 86_400_000) : undefined;
+        const since = days ? new Date(anchor.getTime() - days * 86_400_000) : undefined;
         const where = {
           outcome: { not: null as string | null },
           ...(since ? { firedAt: { gte: since } } : {}),
@@ -106,8 +134,32 @@ export class ScoringService {
       }),
     );
 
-    const featureDrift = await this.getFeatureDrift(driftWindowDays);
+    const featureDrift = await this.getFeatureDrift(drift);
     return { windows, featureDrift };
+  }
+
+  /**
+   * M-5(b): Latest fired-signal timestamp used as the window anchor.
+   * Falls back to wall-clock only when there are no signals yet.
+   */
+  private async signalAnchor(): Promise<Date> {
+    const latest = await this.prisma.signal.findFirst({
+      orderBy: { firedAt: 'desc' },
+      select: { firedAt: true },
+    });
+    return latest?.firedAt ?? new Date();
+  }
+
+  /**
+   * M-5(b): Latest ingested feature asOf — anchor for feature-drift windows so
+   * the comparison is stable regardless of when the monitor query runs.
+   */
+  private async featureAnchor(): Promise<Date> {
+    const latest = await this.prisma.feature.findFirst({
+      orderBy: { asOf: 'desc' },
+      select: { asOf: true },
+    });
+    return latest?.asOf ?? new Date();
   }
 
   /**
@@ -115,9 +167,11 @@ export class ScoringService {
    * Uses Feature table (raw, pre-normalization).
    */
   async getFeatureDrift(days = 14): Promise<FeatureDriftItem[]> {
-    const now = new Date();
-    const cutMid = new Date(now.getTime() - days * 86_400_000);
-    const cutOld = new Date(now.getTime() - 2 * days * 86_400_000);
+    const win = clampWindowDays(days);
+    // M-5(b): anchor on latest feature asOf (data clock) instead of wall-clock.
+    const anchor = await this.featureAnchor();
+    const cutMid = new Date(anchor.getTime() - win * 86_400_000);
+    const cutOld = new Date(anchor.getTime() - 2 * win * 86_400_000);
 
     // Pull raw feature values for current and prior window
     const [currentRows, priorRows] = await Promise.all([
@@ -162,7 +216,10 @@ export class ScoringService {
   private mapScore(score: any): ScoreDto {
     return {
       symbol: score.symbol,
-      date: score.date instanceof Date ? score.date.toISOString().slice(0, 10) : String(score.date).slice(0, 10),
+      date:
+        score.date instanceof Date
+          ? score.date.toISOString().slice(0, 10)
+          : String(score.date).slice(0, 10),
       pumpScore: score.pumpScore,
       rank: score.rank,
       confidence: score.confidence as 'high' | 'low',
@@ -181,7 +238,8 @@ export class ScoringService {
     return {
       id: signal.id,
       symbol: signal.symbol,
-      firedAt: signal.firedAt instanceof Date ? signal.firedAt.toISOString() : String(signal.firedAt),
+      firedAt:
+        signal.firedAt instanceof Date ? signal.firedAt.toISOString() : String(signal.firedAt),
       pumpScore: signal.pumpScore,
       severity: signal.severity,
       reason: signal.reason,

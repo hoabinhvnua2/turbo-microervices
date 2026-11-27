@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { httpGetJson } from './http';
 
 interface DefiLlamaProtocol {
   symbol: string;
@@ -20,12 +21,11 @@ export class DefiLlamaCollectorService {
   async fetchTvlChanges(): Promise<Map<string, number>> {
     let data: DefiLlamaProtocol[];
     try {
-      const res = await fetch(DefiLlamaCollectorService.URL);
-      if (!res.ok) {
-        this.logger.warn(`DefiLlama API: HTTP ${res.status} — skipping TVL`);
-        return new Map();
-      }
-      data = (await res.json()) as DefiLlamaProtocol[];
+      // Cached: /protocols is also fetched by the on-chain supply collector in the same run.
+      data = await httpGetJson<DefiLlamaProtocol[]>(DefiLlamaCollectorService.URL, {
+        cacheKey: 'defillama:protocols',
+        cacheTtlMs: 5 * 60_000,
+      });
     } catch (err) {
       this.logger.warn(`DefiLlama fetch error: ${(err as Error).message} — skipping TVL`);
       return new Map();

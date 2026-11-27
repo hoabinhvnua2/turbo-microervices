@@ -1,21 +1,8 @@
 /** Pure formatting helpers for the /monitor dashboard. */
 
-export interface PrecisionWindow {
-  label: string;
-  days: number | null;
-  total: number;
-  hits: number;
-  precision: number;
-  lift: number;
-}
+import type { PrecisionWindow, FeatureDriftItem } from '@repo/contracts';
 
-export interface FeatureDriftItem {
-  feature: string;
-  currentMean: number;
-  prevMean: number;
-  meanShift: number;
-  driftPct: number;
-}
+export type { PrecisionWindow, FeatureDriftItem };
 
 /** Format precision as percentage string: 0.46 → "46.1%" */
 export function formatPrecision(p: number): string {

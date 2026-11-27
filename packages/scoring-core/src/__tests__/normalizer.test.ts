@@ -69,14 +69,32 @@ describe('normalizeUniverse', () => {
 
   const universe = new Map<string, RawFeatures>([
     ['NEAR', makeRaw(0.1, 2.0)],
-    ['ZEC',  makeRaw(0.05, 1.5)],
-    ['SOL',  makeRaw(-0.02, 0.8)],
+    ['ZEC', makeRaw(0.05, 1.5)],
+    ['SOL', makeRaw(-0.02, 0.8)],
   ]);
 
   const histories = new Map([
-    ['NEAR', { rsVsBtc: Array.from({ length: 20 }, () => 0.02), volSurge: Array.from({ length: 20 }, () => 1.0) }],
-    ['ZEC',  { rsVsBtc: Array.from({ length: 20 }, () => 0.01), volSurge: Array.from({ length: 20 }, () => 1.0) }],
-    ['SOL',  { rsVsBtc: Array.from({ length: 20 }, () => 0.0),  volSurge: Array.from({ length: 20 }, () => 1.0) }],
+    [
+      'NEAR',
+      {
+        rsVsBtc: Array.from({ length: 20 }, () => 0.02),
+        volSurge: Array.from({ length: 20 }, () => 1.0),
+      },
+    ],
+    [
+      'ZEC',
+      {
+        rsVsBtc: Array.from({ length: 20 }, () => 0.01),
+        volSurge: Array.from({ length: 20 }, () => 1.0),
+      },
+    ],
+    [
+      'SOL',
+      {
+        rsVsBtc: Array.from({ length: 20 }, () => 0.0),
+        volSurge: Array.from({ length: 20 }, () => 1.0),
+      },
+    ],
   ]);
 
   it('trả đúng số coin', () => {
@@ -97,7 +115,7 @@ describe('normalizeUniverse', () => {
   it('coin RS cao nhất (NEAR) → percentile rsVsBtc cao hơn coin RS thấp nhất (SOL)', () => {
     const result = normalizeUniverse(universe, histories);
     const nearRs = result.get('NEAR')?.rsVsBtc ?? 0;
-    const solRs  = result.get('SOL')?.rsVsBtc ?? 1;
+    const solRs = result.get('SOL')?.rsVsBtc ?? 1;
     expect(nearRs).toBeGreaterThan(solRs);
   });
 

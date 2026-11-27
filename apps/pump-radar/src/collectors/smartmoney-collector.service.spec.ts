@@ -1,16 +1,20 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { SmartMoneyCollectorService } from './smartmoney-collector.service';
+import { resetHttpState } from './http';
 
 const makeConfig = (key?: string) => ({ get: jest.fn().mockReturnValue(key) });
 
-const okBody = (buy: number, sell: number) => ({
-  ok: true,
-  status: 200,
-  json: jest.fn().mockResolvedValue({
-    data: { smartBuyVolumeUsd: buy, smartSellVolumeUsd: sell },
-  }),
-} as any);
+const res = (ok: boolean, status: number, data: unknown) =>
+  ({
+    ok,
+    status,
+    headers: { get: () => null },
+    text: jest.fn().mockResolvedValue(typeof data === 'string' ? data : JSON.stringify(data)),
+  }) as any;
+
+const okBody = (buy: number, sell: number) =>
+  res(true, 200, { data: { smartBuyVolumeUsd: buy, smartSellVolumeUsd: sell } });
 
 describe('SmartMoneyCollectorService', () => {
   let fetchSpy: jest.SpyInstance;
@@ -26,11 +30,18 @@ describe('SmartMoneyCollectorService', () => {
   };
 
   beforeEach(() => {
+    resetHttpState();
     fetchSpy = jest.spyOn(globalThis, 'fetch');
-    jest.spyOn(globalThis, 'setTimeout').mockImplementation((fn: any) => { fn(); return 0 as any; });
+    jest.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      fn();
+      return 0 as unknown as NodeJS.Timeout;
+    }) as typeof setTimeout);
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    resetHttpState();
+  });
 
   // ─── isTraceable ───────────────────────────────────────────────────────────
 
@@ -74,7 +85,9 @@ describe('SmartMoneyCollectorService', () => {
 
   describe('fetchSmartMoneyNetflow — with key + traceable', () => {
     let svc: SmartMoneyCollectorService;
-    beforeEach(async () => { svc = await build('nansen-key'); });
+    beforeEach(async () => {
+      svc = await build('nansen-key');
+    });
 
     it('returns positive netflow when smart money net buys', async () => {
       fetchSpy.mockResolvedValue(okBody(800_000, 200_000));
@@ -112,26 +125,22 @@ describe('SmartMoneyCollectorService', () => {
     });
 
     it('returns null when data is missing in response', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue({ data: null }),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, { data: null }));
       expect(await svc.fetchSmartMoneyNetflow('ETH')).toBeNull();
     });
 
     it('returns null on 401 auth error', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 401 } as any);
+      fetchSpy.mockResolvedValue(res(false, 401, ''));
       expect(await svc.fetchSmartMoneyNetflow('ETH')).toBeNull();
     });
 
     it('returns null on 403 auth error', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 403 } as any);
+      fetchSpy.mockResolvedValue(res(false, 403, ''));
       expect(await svc.fetchSmartMoneyNetflow('ETH')).toBeNull();
     });
 
     it('returns null on other HTTP error', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 503 } as any);
+      fetchSpy.mockResolvedValue(res(false, 503, ''));
       expect(await svc.fetchSmartMoneyNetflow('ETH')).toBeNull();
     });
 
@@ -179,7 +188,7 @@ describe('SmartMoneyCollectorService', () => {
       const svc = await build('key');
       fetchSpy
         .mockResolvedValueOnce(okBody(800_000, 200_000)) // ETH → 0.6
-        .mockResolvedValueOnce({ ok: false, status: 404 } as any); // LINK → null
+        .mockResolvedValueOnce(res(false, 404, '')); // LINK → null
       const result = await svc.fetchSmartMoneyNetflows(['ETH', 'LINK']);
       expect(result.has('ETH')).toBe(true);
       expect(result.has('LINK')).toBe(false);

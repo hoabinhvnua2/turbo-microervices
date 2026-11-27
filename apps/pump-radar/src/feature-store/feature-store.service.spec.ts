@@ -16,6 +16,7 @@ const prismaMock = {
     findMany: jest.fn(),
   },
   $queryRaw: jest.fn(),
+  $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
 };
 
 describe('FeatureStoreService', () => {
@@ -24,10 +25,7 @@ describe('FeatureStoreService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        FeatureStoreService,
-        { provide: PrismaService, useValue: prismaMock },
-      ],
+      providers: [FeatureStoreService, { provide: PrismaService, useValue: prismaMock }],
     }).compile();
     service = module.get(FeatureStoreService);
   });
@@ -49,19 +47,40 @@ describe('FeatureStoreService', () => {
     );
   });
 
-  it('getLatestFeaturesAsOf — map đúng name → value từ query raw', async () => {
-    prismaMock.$queryRaw.mockResolvedValue([
-      { name: 'rsVsBtc', value: 0.08 },
-      { name: 'volSurge', value: 1.5 },
-    ]);
-    const result = await service.getLatestFeaturesAsOf('NEAR', new Date());
-    expect(result).toEqual({ rsVsBtc: 0.08, volSurge: 1.5 });
+  it('upsertFeature — confidence mặc định theo nguồn khi không truyền (googleTrends→low, rsVsBtc→high)', async () => {
+    prismaMock.feature.upsert.mockResolvedValue({ id: '1' });
+    const base = {
+      symbol: 'SOL',
+      group: 'social',
+      value: 0.5,
+      eventDate: new Date(),
+      asOf: new Date(),
+    };
+
+    await service.upsertFeature({ ...base, name: 'googleTrends' });
+    await service.upsertFeature({ ...base, group: 'technical', name: 'rsVsBtc' });
+
+    const first = prismaMock.feature.upsert.mock.calls[0][0];
+    const second = prismaMock.feature.upsert.mock.calls[1][0];
+    expect(first.create.confidence).toBe('low');
+    expect(first.update.confidence).toBe('low');
+    expect(second.create.confidence).toBe('high');
   });
 
-  it('getLatestFeaturesAsOf — query rỗng → object rỗng', async () => {
+  it('getLatestFeaturesAsOf — map đúng name → value + confidence từ query raw', async () => {
+    prismaMock.$queryRaw.mockResolvedValue([
+      { name: 'rsVsBtc', value: 0.08, confidence: 'high' },
+      { name: 'googleTrends', value: 0.5, confidence: 'low' },
+    ]);
+    const result = await service.getLatestFeaturesAsOf('NEAR', new Date());
+    expect(result.features).toEqual({ rsVsBtc: 0.08, googleTrends: 0.5 });
+    expect(result.confidences).toEqual({ rsVsBtc: 'high', googleTrends: 'low' });
+  });
+
+  it('getLatestFeaturesAsOf — query rỗng → features/confidences rỗng', async () => {
     prismaMock.$queryRaw.mockResolvedValue([]);
     const result = await service.getLatestFeaturesAsOf('ZEC', new Date());
-    expect(result).toEqual({});
+    expect(result).toEqual({ features: {}, confidences: {} });
   });
 
   it('getFeatureHistory — SQL trả DESC rồi reverse → chronological', async () => {
@@ -72,25 +91,51 @@ describe('FeatureStoreService', () => {
     expect(history).toEqual([0.03, 0.05, 0.08]);
   });
 
-  it('upsertSnapshot — gọi prisma với features JSON', async () => {
+  it('getFeatureHistory — H-1: dedupe mỗi eventDate (DISTINCT ON eventDate, latest asOf)', async () => {
+    prismaMock.$queryRaw.mockResolvedValue([{ value: 1 }]);
+    await service.getFeatureHistory('NEAR', 'rsVsBtc', new Date());
+    const sql = (prismaMock.$queryRaw.mock.calls[0][0] as string[]).join(' ');
+    expect(sql).toMatch(/DISTINCT ON \("eventDate"\)/);
+    expect(sql).toMatch(/ORDER BY "eventDate" DESC, "asOf" DESC/);
+  });
+
+  it('upsertSnapshot — gọi prisma với features JSON ({value, confidence})', async () => {
     prismaMock.featureSnapshot.upsert.mockResolvedValue({ id: '1' });
     await service.upsertSnapshot({
       symbol: 'NEAR',
       scoredAt: new Date(),
-      features: { rsVsBtc: 0.85, volSurge: 0.72 },
+      features: {
+        rsVsBtc: { value: 0.85, confidence: 'high' },
+        googleTrends: { value: 0.72, confidence: 'low' },
+      },
       confidence: 'high',
     });
     expect(prismaMock.featureSnapshot.upsert).toHaveBeenCalled();
   });
 
-  it('getLatestSnapshots — trả Map symbol → features', async () => {
+  it('getLatestSnapshots — tách {value, confidence} thành features + confidences', async () => {
     prismaMock.featureSnapshot.findMany.mockResolvedValue([
-      { symbol: 'NEAR', features: { rsVsBtc: 0.85 } },
+      {
+        symbol: 'NEAR',
+        features: {
+          rsVsBtc: { value: 0.85, confidence: 'high' },
+          googleTrends: { value: 0.4, confidence: 'low' },
+        },
+      },
+    ]);
+    const result = await service.getLatestSnapshots(new Date());
+    expect(result.size).toBe(1);
+    expect(result.get('NEAR')!.features).toEqual({ rsVsBtc: 0.85, googleTrends: 0.4 });
+    expect(result.get('NEAR')!.confidences).toEqual({ rsVsBtc: 'high', googleTrends: 'low' });
+  });
+
+  it('getLatestSnapshots — chấp nhận shape cũ (name → number) coi như high', async () => {
+    prismaMock.featureSnapshot.findMany.mockResolvedValue([
       { symbol: 'ZEC', features: { rsVsBtc: 0.6 } },
     ]);
     const result = await service.getLatestSnapshots(new Date());
-    expect(result.size).toBe(2);
-    expect(result.get('NEAR')).toEqual({ rsVsBtc: 0.85 });
+    expect(result.get('ZEC')!.features).toEqual({ rsVsBtc: 0.6 });
+    expect(result.get('ZEC')!.confidences).toEqual({ rsVsBtc: 'high' });
   });
 
   it('getActiveSymbolsAsOf — calls queryRaw with correct date range, returns distinct symbols', async () => {
@@ -113,13 +158,58 @@ describe('FeatureStoreService', () => {
     // NEAR.rsVsBtc: DESC [0.08, 0.05] → reversed to [0.05, 0.08]
     expect(result.get('NEAR')!['rsVsBtc']).toEqual([0.05, 0.08]);
     expect(result.get('SOL')!['volSurge']).toEqual([1.5]);
+    // H-1: dedupe mỗi (symbol, name, eventDate)
+    const sql = (prismaMock.$queryRaw.mock.calls[0][0] as string[]).join(' ');
+    expect(sql).toMatch(/DISTINCT ON \(symbol, name, "eventDate"\)/);
+  });
+
+  it('upsertSnapshotsAtomic — H-3: ghi tất cả snapshot trong 1 $transaction', async () => {
+    prismaMock.featureSnapshot.upsert.mockReturnValue(Promise.resolve({ id: 'x' }));
+    await service.upsertSnapshotsAtomic([
+      {
+        symbol: 'NEAR',
+        scoredAt: new Date(),
+        features: { rsVsBtc: { value: 0.8, confidence: 'high' } },
+        confidence: 'high',
+      },
+      {
+        symbol: 'SOL',
+        scoredAt: new Date(),
+        features: { rsVsBtc: { value: 0.6, confidence: 'low' } },
+        confidence: 'low',
+      },
+    ]);
+    expect(prismaMock.featureSnapshot.upsert).toHaveBeenCalledTimes(2);
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    expect(Array.isArray(prismaMock.$transaction.mock.calls[0][0])).toBe(true);
+  });
+
+  it('upsertSnapshotsAtomic — rỗng → không gọi $transaction', async () => {
+    await service.upsertSnapshotsAtomic([]);
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
   });
 
   it('storePriceCandles — calls prisma.priceCandle.createMany with correct data', async () => {
     prismaMock.priceCandle.createMany.mockResolvedValue({ count: 2 });
     const candles = [
-      { date: '2024-01-01', open: 1.0, high: 1.1, low: 0.9, close: 1.05, volume: 100000, quoteVol: 105000 },
-      { date: '2024-01-02', open: 1.05, high: 1.2, low: 1.0, close: 1.15, volume: 120000, quoteVol: 138000 },
+      {
+        date: '2024-01-01',
+        open: 1.0,
+        high: 1.1,
+        low: 0.9,
+        close: 1.05,
+        volume: 100000,
+        quoteVol: 105000,
+      },
+      {
+        date: '2024-01-02',
+        open: 1.05,
+        high: 1.2,
+        low: 1.0,
+        close: 1.15,
+        volume: 120000,
+        quoteVol: 138000,
+      },
     ];
     await service.storePriceCandles('NEAR', candles);
     expect(prismaMock.priceCandle.createMany).toHaveBeenCalledWith({

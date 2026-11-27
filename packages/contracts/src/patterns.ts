@@ -6,6 +6,12 @@ export const USER_PATTERNS = {
   DELETE: 'users.delete',
 } as const;
 
+/** Auth patterns — credential verification lives in user-service (TCP). */
+export const AUTH_PATTERNS = {
+  REGISTER: 'auth.register',
+  LOGIN: 'auth.login',
+} as const;
+
 /** Pump-radar scoring patterns (TCP). */
 export const SCORING_PATTERNS = {
   GET_SCORES: 'scores.getLatest',

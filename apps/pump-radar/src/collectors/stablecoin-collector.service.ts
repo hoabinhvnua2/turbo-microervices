@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { httpGetJson } from './http';
 
 interface LlamaStablecoinPoint {
   date: number; // Unix timestamp
@@ -26,12 +27,7 @@ export class StablecoinCollectorService {
   async fetchMarketStablecoinInflow(): Promise<number | null> {
     let points: LlamaStablecoinPoint[];
     try {
-      const res = await fetch(StablecoinCollectorService.CHARTS_URL);
-      if (!res.ok) {
-        this.logger.warn(`DefiLlama stablecoins: HTTP ${res.status}`);
-        return null;
-      }
-      points = (await res.json()) as LlamaStablecoinPoint[];
+      points = await httpGetJson<LlamaStablecoinPoint[]>(StablecoinCollectorService.CHARTS_URL);
     } catch (err) {
       this.logger.warn(`DefiLlama stablecoins error: ${(err as Error).message}`);
       return null;

@@ -41,7 +41,16 @@ export class SignalProcessor extends WorkerHost {
     const now = new Date();
     let fired = 0;
 
+    // H-4: idempotency — coin đã có signal cho ngày D này rồi thì bỏ qua (retry/race-safe).
+    const alreadyFiredToday = new Set(
+      (await this.prisma.signal.findMany({ where: { dateD: date }, select: { symbol: true } })).map(
+        (s) => s.symbol,
+      ),
+    );
+
     for (const score of scores) {
+      if (alreadyFiredToday.has(score.symbol)) continue;
+
       // Kiểm tra cooldown
       const existing = await this.prisma.signal.findFirst({
         where: {
@@ -77,6 +86,7 @@ export class SignalProcessor extends WorkerHost {
       const created = await this.prisma.signal.create({
         data: {
           symbol: score.symbol,
+          dateD: date, // H-4: ngày D canonical — khớp @@unique([symbol, dateD])
           firedAt: now,
           pumpScore: score.pumpScore,
           severity,
@@ -86,7 +96,9 @@ export class SignalProcessor extends WorkerHost {
         },
       });
       fired++;
-      this.logger.log(`🚀 Signal fired: ${score.symbol} (score=${score.pumpScore.toFixed(1)}, ${severity})`);
+      this.logger.log(
+        `🚀 Signal fired: ${score.symbol} (score=${score.pumpScore.toFixed(1)}, ${severity})`,
+      );
 
       // Publish Redis event → notification-service
       const payload: CoinSignalFiredEvent = {
@@ -103,9 +115,20 @@ export class SignalProcessor extends WorkerHost {
     this.logger.log(`[${runId}] signal done: ${fired} signals fired`);
   }
 
-  private countActiveGroups(score: { technicalScore: number; derivativesScore: number; onchainScore: number; narrativeScore: number; fundamentalScore: number }): number {
+  private countActiveGroups(score: {
+    technicalScore: number;
+    derivativesScore: number;
+    onchainScore: number;
+    narrativeScore: number;
+    fundamentalScore: number;
+  }): number {
     // Nhóm "active" = sub-score khác giá trị neutral (50)
-    return [score.technicalScore, score.derivativesScore, score.onchainScore, score.narrativeScore, score.fundamentalScore]
-      .filter((s) => Math.abs(s - 50) > 5).length;
+    return [
+      score.technicalScore,
+      score.derivativesScore,
+      score.onchainScore,
+      score.narrativeScore,
+      score.fundamentalScore,
+    ].filter((s) => Math.abs(s - 50) > 5).length;
   }
 }

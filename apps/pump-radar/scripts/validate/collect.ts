@@ -71,7 +71,9 @@ async function main() {
     const klinesPath = path.join(KLINES_DIR, `${coin.symbol}.json`);
     const fundingPath = path.join(FUNDING_DIR, `${coin.symbol}.json`);
 
-    process.stdout.write(`  [${String(i + 1).padStart(3)}/${universe.length}] ${coin.symbol.padEnd(12)}`);
+    process.stdout.write(
+      `  [${String(i + 1).padStart(3)}/${universe.length}] ${coin.symbol.padEnd(12)}`,
+    );
 
     // Klines
     let hasKlines = exists(klinesPath);

@@ -52,11 +52,7 @@ export function percentileRank(value: number, population: number[]): number {
  * Công thức: 0.5 * sigmoid(0.6 * zscore) + 0.5 * percentileRank.
  * Kết quả ≈ 0.5 khi bình thường; > 0.7 khi "sáng".
  */
-export function normalizeFeature(
-  value: number,
-  history: number[],
-  population: number[],
-): number {
+export function normalizeFeature(value: number, history: number[], population: number[]): number {
   const z = zscore(value, history);
   const cs = percentileRank(value, population);
   return 0.5 * sigmoid(0.6 * z) + 0.5 * cs;
@@ -72,35 +68,31 @@ export function smaAt(series: number[], i: number, period: number): number {
 
 /** Return `n` thanh kết thúc tại i: series[i]/series[i-n] - 1. */
 export function returnAt(series: number[], i: number, n: number): number {
-  if (i < n || !series[i - n] || !series[i]) return NaN;
-  return series[i] / series[i - n] - 1;
+  if (i < n) return NaN;
+  const prev = series[i - n];
+  const cur = series[i];
+  // Mẫu số phải hữu hạn và khác 0; tử số chỉ cần hữu hạn (cur=0 là return -1 hợp lệ,
+  // không loại nhầm như falsy check `!series[i]` cũ).
+  if (!isFinite(prev) || prev === 0 || !isFinite(cur)) return NaN;
+  return cur / prev - 1;
 }
 
 /** Bollinger Band Width (upper-lower)/mid tại i, period=20, mult=2. */
-export function bollingerWidthAt(
-  closes: number[],
-  i: number,
-  period = 20,
-  mult = 2,
-): number {
+export function bollingerWidthAt(closes: number[], i: number, period = 20, mult = 2): number {
   if (i + 1 < period) return NaN;
   const win = closes.slice(i + 1 - period, i + 1);
   const m = mean(win);
   const s = std(win);
-  if (!m || !isFinite(s)) return NaN;
-  return ((m + mult * s) - (m - mult * s)) / m; // = 2 * mult * s / m
+  // m là mean giá (mẫu số) — phải > 0; s=0 hợp lệ (band phẳng → width 0), không loại.
+  if (!isFinite(m) || m <= 0 || !isFinite(s)) return NaN;
+  return (m + mult * s - (m - mult * s)) / m; // = 2 * mult * s / m
 }
 
 /**
  * Relative Strength của coin vs BTC tại i, lookback n ngày.
  * Dương = coin outperform BTC.
  */
-export function rsVsBtcAt(
-  coinCloses: number[],
-  btcCloses: number[],
-  i: number,
-  n = 7,
-): number {
+export function rsVsBtcAt(coinCloses: number[], btcCloses: number[], i: number, n = 7): number {
   const coinRet = returnAt(coinCloses, i, n);
   const btcRet = returnAt(btcCloses, i, n);
   if (!isFinite(coinRet) || !isFinite(btcRet)) return NaN;
@@ -154,19 +146,39 @@ export function volSurgeAt(volumes: number[], i: number): number {
  */
 export function volAccelAt(volumes: number[], i: number): number {
   if (i < 22) return NaN;
-  const recent = mean(volumes.slice(i - 2, i + 1));   // 3 ngày gần nhất
-  const prior = mean(volumes.slice(i - 22, i - 2));   // 20 ngày trước
+  const recent = mean(volumes.slice(i - 2, i + 1)); // 3 ngày gần nhất
+  const prior = mean(volumes.slice(i - 22, i - 2)); // 20 ngày trước
   return prior > 0 ? recent / prior : NaN;
 }
 
 /**
- * Breakout Distance: close / max(high, 55d) - 1.
- * 0 = tại đỉnh, âm = dưới đỉnh. Kết hợp với squeeze để ra rawBrk.
+ * Breakout Distance: close[i] / max(high của `period` thanh TRƯỚC i) - 1.
+ * Cố ý KHÔNG gồm high[i] (so với đỉnh cũ) → close vượt đỉnh cũ = DƯƠNG (breakout),
+ * dưới đỉnh cũ = âm, chạm đỉnh = 0. Point-in-time: chỉ dùng high[i-period..i-1].
  */
-export function breakoutDistAt(closes: number[], highs: number[], i: number): number {
-  if (i < 55) return NaN;
-  const maxH = Math.max(...highs.slice(i - 55, i));
+export function breakoutDistAt(closes: number[], highs: number[], i: number, period = 55): number {
+  if (i < period) return NaN;
+  const maxH = Math.max(...highs.slice(i - period, i)); // [i-period, i-1] = `period` thanh trước i
   return maxH > 0 ? closes[i] / maxH - 1 : NaN;
+}
+
+/**
+ * MA200 Reclaim: close[i] / SMA200[i] - 1. Dương = trên MA200 (xu hướng tăng).
+ * Point-in-time: SMA200 chỉ dùng 200 thanh ≤ i.
+ */
+export function ma200ReclaimAt(closes: number[], i: number): number {
+  const sma = smaAt(closes, i, 200);
+  return isFinite(sma) && sma > 0 ? closes[i] / sma - 1 : NaN;
+}
+
+/**
+ * Market-cap vs ATH: 1 - price / athPrice. Cao = rẻ so ATH (nhiều room để pump).
+ * `athPrice` phải là ATH đã biết AS-OF D (point-in-time; caller không truyền ATH tương lai).
+ * Kẹp [0, 1]: giá vượt ATH cũ → 0 (không âm).
+ */
+export function mcVsAthAt(price: number, athPrice: number): number {
+  if (!isFinite(price) || !isFinite(athPrice) || athPrice <= 0) return NaN;
+  return Math.max(0, Math.min(1, 1 - price / athPrice));
 }
 
 /**

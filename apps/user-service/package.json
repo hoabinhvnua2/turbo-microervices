@@ -9,6 +9,7 @@
     "start": "node dist/main.js",
     "typecheck": "prisma generate && tsc --noEmit",
     "lint": "eslint src",
+    "pretest": "prisma generate",
     "test": "jest --passWithNoTests",
     "test:watch": "jest --watch",
     "db:migrate": "prisma migrate dev",
@@ -22,6 +23,7 @@
     "@nestjs/microservices": "^11.2.7",
     "@prisma/client": "6.19.3",
     "@repo/contracts": "workspace:*",
+    "bcryptjs": "^3.0.3",
     "ioredis": "^5.11.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
@@ -31,6 +33,7 @@
     "@nestjs/testing": "^11.2.8",
     "@repo/eslint-config": "workspace:*",
     "@repo/typescript-config": "workspace:*",
+    "@types/bcryptjs": "^3.0.0",
     "@types/jest": "^29.5.14",
     "@types/node": "^22.20.5",
     "eslint": "^9.39.5",

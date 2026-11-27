@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { httpGet } from './http';
 
 /**
  * Google Trends collector dùng unofficial widget API.
@@ -35,17 +36,11 @@ export class GoogleTrendsCollectorService {
         uts: String(Math.floor(Date.now() / 1000)),
       });
 
-      const exploreRes = await fetch(`${GoogleTrendsCollectorService.EXPLORE_URL}?${params}`, {
+      const text = await httpGet(`${GoogleTrendsCollectorService.EXPLORE_URL}?${params}`, {
         headers: { 'User-Agent': 'Mozilla/5.0' },
       });
 
-      if (!exploreRes.ok) {
-        this.logger.debug(`Google Trends explore ${keyword}: HTTP ${exploreRes.status}`);
-        return null;
-      }
-
       // Response starts with ")]}'\n" — strip that prefix
-      const text = await exploreRes.text();
       const json = JSON.parse(text.replace(/^\)\]\}',?\n/, '')) as {
         widgets?: Array<{ token?: string; request?: unknown }>;
       };
@@ -62,13 +57,10 @@ export class GoogleTrendsCollectorService {
         uts: String(Math.floor(Date.now() / 1000)),
       });
 
-      const dataRes = await fetch(`${GoogleTrendsCollectorService.WIDGET_URL}?${widgetParams}`, {
+      const dataText = await httpGet(`${GoogleTrendsCollectorService.WIDGET_URL}?${widgetParams}`, {
         headers: { 'User-Agent': 'Mozilla/5.0' },
       });
 
-      if (!dataRes.ok) return null;
-
-      const dataText = await dataRes.text();
       const data = JSON.parse(dataText.replace(/^\)\]\}',?\n/, '')) as {
         default?: { timelineData?: Array<{ value: number[] }> };
       };
@@ -78,7 +70,16 @@ export class GoogleTrendsCollectorService {
 
       return Math.max(...points); // peak interest in the window
     } catch (err) {
-      this.logger.debug(`Google Trends ${keyword}: ${(err as Error).message}`);
+      const e = err as Error;
+      // C3-2: lỗi parse (Google đổi schema / trả HTML chặn) là breaking → warn,
+      // không nuốt chung mức debug với lỗi network kỳ vọng.
+      if (e instanceof SyntaxError) {
+        this.logger.warn(
+          `Google Trends ${keyword}: parse lỗi (Google đổi schema/bị chặn?) — ${e.message}`,
+        );
+      } else {
+        this.logger.debug(`Google Trends ${keyword}: ${e.message}`);
+      }
       return null;
     }
   }

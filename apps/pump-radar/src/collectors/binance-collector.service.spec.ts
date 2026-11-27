@@ -1,39 +1,55 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BinanceCollectorService } from './binance-collector.service';
+import { resetHttpState } from './http';
 
-const mockFetch = (ok: boolean, data: unknown) =>
-  jest.fn().mockResolvedValue({
+const res = (ok: boolean, status: number, data: unknown) =>
+  ({
     ok,
-    status: ok ? 200 : 404,
-    json: jest.fn().mockResolvedValue(data),
-  } as any);
+    status,
+    headers: { get: () => null },
+    text: jest.fn().mockResolvedValue(typeof data === 'string' ? data : JSON.stringify(data)),
+  }) as any;
 
 describe('BinanceCollectorService', () => {
   let service: BinanceCollectorService;
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(async () => {
+    resetHttpState();
     const module: TestingModule = await Test.createTestingModule({
       providers: [BinanceCollectorService],
     }).compile();
     service = module.get(BinanceCollectorService);
     fetchSpy = jest.spyOn(globalThis, 'fetch');
+    // Make retry/rate-limit backoff instant so tests stay fast & deterministic.
+    jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => {
+      fn();
+      return 0 as unknown as NodeJS.Timeout;
+    }) as typeof setTimeout);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+    resetHttpState();
   });
 
   it('fetchKlines — returns correct DailyCandle[] from raw kline array', async () => {
     // Binance format: [openTime, open, high, low, close, baseVol, closeTime, quoteVol, ...]
     const rawKline = [
-      1700000000000, '0.5', '0.55', '0.48', '0.52', '100000', 1700086399999, '52000', 500, '99000', '51000', '0',
+      1700000000000,
+      '0.5',
+      '0.55',
+      '0.48',
+      '0.52',
+      '100000',
+      1700086399999,
+      '52000',
+      500,
+      '99000',
+      '51000',
+      '0',
     ];
-    fetchSpy.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: jest.fn().mockResolvedValue([rawKline]),
-    } as any);
+    fetchSpy.mockResolvedValue(res(true, 200, [rawKline]));
 
     const candles = await service.fetchKlines('NEARUSDT', 1);
     expect(candles).toHaveLength(1);
@@ -50,12 +66,12 @@ describe('BinanceCollectorService', () => {
   });
 
   it('fetchKlines — throws when HTTP status not ok', async () => {
-    fetchSpy.mockResolvedValue({ ok: false, status: 400, json: jest.fn() } as any);
+    fetchSpy.mockResolvedValue(res(false, 400, ''));
     await expect(service.fetchKlines('INVALIDUSDT')).rejects.toThrow('HTTP 400');
   });
 
   it('fetchFundingRates — returns [] when response not ok (degrade gracefully)', async () => {
-    fetchSpy.mockResolvedValue({ ok: false, status: 404, json: jest.fn() } as any);
+    fetchSpy.mockResolvedValue(res(false, 404, ''));
     const result = await service.fetchFundingRates('SPOTONLYUSDT');
     expect(result).toEqual([]);
   });
@@ -69,11 +85,7 @@ describe('BinanceCollectorService', () => {
       { fundingTime: openTime1, fundingRate: '0.0001' },
       { fundingTime: openTime2, fundingRate: '0.0003' },
     ];
-    fetchSpy.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: jest.fn().mockResolvedValue(rawData),
-    } as any);
+    fetchSpy.mockResolvedValue(res(true, 200, rawData));
 
     const result = await service.fetchFundingRates('NEARUSDT', 100);
     expect(result).toHaveLength(1);
@@ -89,11 +101,7 @@ describe('BinanceCollectorService', () => {
       { fundingTime: openTime, fundingRate: 'NaN' },
       { fundingTime: openTime, fundingRate: 'invalid' },
     ];
-    fetchSpy.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: jest.fn().mockResolvedValue(rawData),
-    } as any);
+    fetchSpy.mockResolvedValue(res(true, 200, rawData));
 
     const result = await service.fetchFundingRates('NEARUSDT', 100);
     // Both records have non-finite rates → empty result

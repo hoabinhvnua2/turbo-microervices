@@ -1,16 +1,22 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { LunarCrushCollectorService } from './lunarcrush-collector.service';
+import { resetHttpState } from './http';
 
 const makeConfig = (key?: string) => ({
   get: jest.fn().mockReturnValue(key),
 });
 
-const makeApiResponse = (coins: { symbol: string; social_dominance: number }[]) => ({
-  ok: true,
-  status: 200,
-  json: jest.fn().mockResolvedValue({ data: coins }),
-} as any);
+const res = (ok: boolean, status: number, data: unknown) =>
+  ({
+    ok,
+    status,
+    headers: { get: () => null },
+    text: jest.fn().mockResolvedValue(typeof data === 'string' ? data : JSON.stringify(data)),
+  }) as any;
+
+const makeApiResponse = (coins: { symbol: string; social_dominance: number }[]) =>
+  res(true, 200, { data: coins });
 
 describe('LunarCrushCollectorService', () => {
   let service: LunarCrushCollectorService;
@@ -27,10 +33,18 @@ describe('LunarCrushCollectorService', () => {
   };
 
   beforeEach(() => {
+    resetHttpState();
     fetchSpy = jest.spyOn(globalThis, 'fetch');
+    jest.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      fn();
+      return 0 as unknown as NodeJS.Timeout;
+    }) as typeof setTimeout);
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    resetHttpState();
+  });
 
   describe('fetchMindshare — no API key', () => {
     it('returns empty map without calling fetch', async () => {
@@ -79,16 +93,14 @@ describe('LunarCrushCollectorService', () => {
     });
 
     it('skips coins with null social_dominance', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue({
+      fetchSpy.mockResolvedValue(
+        res(true, 200, {
           data: [
             { symbol: 'BTC', social_dominance: null },
             { symbol: 'ETH', social_dominance: 8.0 },
           ],
         }),
-      } as any);
+      );
       const result = await service.fetchMindshare(['BTC', 'ETH']);
       expect(result.has('BTC')).toBe(false);
       expect(result.get('ETH')).toBeCloseTo(0.08, 5);
@@ -101,18 +113,18 @@ describe('LunarCrushCollectorService', () => {
     });
 
     it('returns empty map on 401 (auth error)', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 401 } as any);
+      fetchSpy.mockResolvedValue(res(false, 401, ''));
       const result = await service.fetchMindshare(['BTC']);
       expect(result.size).toBe(0);
     });
 
     it('returns empty map on 403 (auth error)', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 403 } as any);
+      fetchSpy.mockResolvedValue(res(false, 403, ''));
       expect((await service.fetchMindshare(['ETH'])).size).toBe(0);
     });
 
     it('returns empty map on non-ok HTTP response', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 429 } as any);
+      fetchSpy.mockResolvedValue(res(false, 429, ''));
       expect((await service.fetchMindshare(['SOL'])).size).toBe(0);
     });
 
@@ -122,21 +134,18 @@ describe('LunarCrushCollectorService', () => {
     });
 
     it('returns empty map when data array is empty', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue({ data: [] }),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, { data: [] }));
       const result = await service.fetchMindshare(['BTC', 'ETH']);
       expect(result.size).toBe(0);
     });
 
-    it('includes API key in request URL', async () => {
+    it('passes the API key via the Authorization header (not the query string)', async () => {
       fetchSpy.mockResolvedValue(makeApiResponse([]));
       await service.fetchMindshare(['BTC']);
-      expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining('key=lc-key-test'),
-      );
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(url).not.toContain('key=lc-key-test');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['Authorization']).toBe('Bearer lc-key-test');
     });
   });
 });

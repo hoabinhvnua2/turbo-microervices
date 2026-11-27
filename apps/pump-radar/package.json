@@ -7,6 +7,7 @@
     "build": "prisma generate && nest build",
     "dev": "prisma generate && nest start --watch --preserveWatchOutput",
     "start": "node dist/main.js",
+    "pretest": "prisma generate",
     "test": "jest --passWithNoTests",
     "test:watch": "jest --watch",
     "typecheck": "prisma generate && tsc --noEmit",
@@ -29,6 +30,8 @@
     "@repo/contracts": "workspace:*",
     "@repo/scoring-core": "workspace:*",
     "bullmq": "^5.56.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.2",
     "ioredis": "^5.11.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"

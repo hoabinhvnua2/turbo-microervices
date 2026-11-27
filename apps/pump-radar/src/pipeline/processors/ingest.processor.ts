@@ -13,7 +13,10 @@ import {
   type FeatureName,
 } from '@repo/scoring-core';
 import { BinanceCollectorService } from '../../collectors/binance-collector.service';
-import { CoinGeckoCollectorService } from '../../collectors/coingecko-collector.service';
+import {
+  CoinGeckoCollectorService,
+  type UniverseEntry,
+} from '../../collectors/coingecko-collector.service';
 import { DefiLlamaCollectorService } from '../../collectors/defillama-collector.service';
 import { GithubCollectorService } from '../../collectors/github-collector.service';
 import { GoogleTrendsCollectorService } from '../../collectors/google-trends-collector.service';
@@ -66,22 +69,44 @@ export class IngestProcessor extends WorkerHost {
     }
   }
 
+  /**
+   * C3-1: fetchTop100 là nguồn ngoài (CoinGecko free, hay 429). Bọc degrade mềm —
+   * lỗi KHÔNG ném lên làm sập cả job (và stall barrier normalize); log error, trả null.
+   */
+  private async safeFetchUniverse(runId: string): Promise<UniverseEntry[] | null> {
+    try {
+      return await this.cgCollector.fetchTop100();
+    } catch (err) {
+      this.logger.error(
+        `[${runId}] fetchTop100 lỗi — ${(err as Error).message}. Bỏ qua leg (degrade).`,
+      );
+      return null;
+    }
+  }
+
   private async ingestMarket(runId: string, date: Date) {
     this.logger.log(`[${runId}] ingest:market ${date.toISOString().slice(0, 10)}`);
 
-    // 1. Universe with sector info
-    const universe = await this.cgCollector.fetchTop100();
+    // 1. Universe with sector info (degrade mềm nếu nguồn lỗi)
+    const universe = await this.safeFetchUniverse(runId);
+    if (!universe) return;
 
-    // 2. BTC klines
-    const btcCandles = await this.binance.fetchKlines('BTCUSDT', 365);
+    // 2. BTC klines — nguồn ngoài; lỗi → bỏ qua market ingest (không sập job)
+    let btcCandles: Awaited<ReturnType<BinanceCollectorService['fetchKlines']>>;
+    try {
+      btcCandles = await this.binance.fetchKlines('BTCUSDT', 365);
+    } catch (err) {
+      this.logger.error(
+        `[${runId}] BTC klines lỗi — ${(err as Error).message}. Bỏ qua market ingest.`,
+      );
+      return;
+    }
     const btcByDate = new Map(btcCandles.map((c) => [c.date, c]));
     await this.featureStore.storePriceCandles('BTC', btcCandles);
 
     // Track rsVsBtc per coin for sector RS computation (cross-sectional after loop)
     const coinRsMap = new Map<string, number>();
-    const coinSectorMap = new Map<string, string>(
-      universe.map((c) => [c.symbol, c.sector]),
-    );
+    const coinSectorMap = new Map<string, string>(universe.map((c) => [c.symbol, c.sector]));
 
     // 3. Process each coin
     let processed = 0;
@@ -127,7 +152,6 @@ export class IngestProcessor extends WorkerHost {
             group: FEATURE_GROUP[name],
             name,
             value,
-            confidence: 'high',
             eventDate,
             asOf: date,
           });
@@ -155,21 +179,23 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['sectorRs'],
           name: 'sectorRs',
           value: secRs,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
       }
     }
 
-    this.logger.log(`[${runId}] ingest:market done — ${processed}/${Math.min(universe.length, 60)} coins, ${coinRsMap.size} sector RS computed`);
+    this.logger.log(
+      `[${runId}] ingest:market done — ${processed}/${Math.min(universe.length, 60)} coins, ${coinRsMap.size} sector RS computed`,
+    );
   }
 
   private async ingestOnchain(runId: string, date: Date) {
     this.logger.log(`[${runId}] ingest:onchain ${date.toISOString().slice(0, 10)}`);
 
-    // Universe + market caps (needed for supplyLockedPct)
-    const universe = await this.cgCollector.fetchTop100();
+    // Universe + market caps (needed for supplyLockedPct) — degrade mềm (C3-1)
+    const universe = await this.safeFetchUniverse(runId);
+    if (!universe) return;
     const coins60 = universe.slice(0, 60);
     const symbols = coins60.map((c) => c.symbol);
     const marketCapMap = new Map(coins60.map((c) => [c.symbol, c.marketCap]));
@@ -197,7 +223,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['exchangeNetflow'],
           name: 'exchangeNetflow',
           value: netflow,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -211,7 +236,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['supplyLockedPct'],
           name: 'supplyLockedPct',
           value: supplyLocked,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -224,7 +248,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['stablecoinInflow'],
           name: 'stablecoinInflow',
           value: stablecoinInflow,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -238,7 +261,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['smartMoneyNetflow'],
           name: 'smartMoneyNetflow',
           value: smartMoney,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -257,8 +279,9 @@ export class IngestProcessor extends WorkerHost {
     // 1. DefiLlama TVL changes (fundamental group)
     const tvlMap = await this.defiLlama.fetchTvlChanges();
 
-    // 2. GitHub commit counts (fundamental group)
-    const universe = await this.cgCollector.fetchTop100();
+    // 2. GitHub commit counts (fundamental group) — universe degrade mềm (C3-1)
+    const universe = await this.safeFetchUniverse(runId);
+    if (!universe) return;
     const symbols = universe.slice(0, 60).map((c) => c.symbol);
     const githubMap = await this.github.fetchCommitCounts(symbols);
 
@@ -284,7 +307,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['tvlChange'],
           name: 'tvlChange',
           value: tvlChange,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -298,7 +320,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['githubCommits'],
           name: 'githubCommits',
           value: commits,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -312,7 +333,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['googleTrends'],
           name: 'googleTrends',
           value: trends / 100, // normalize 0-100 → 0-1
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -326,7 +346,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['catalystNearby'],
           name: 'catalystNearby',
           value: catalyst,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });
@@ -340,7 +359,6 @@ export class IngestProcessor extends WorkerHost {
           group: FEATURE_GROUP['mindshare'],
           name: 'mindshare',
           value: mindshare,
-          confidence: 'high',
           eventDate: date,
           asOf: date,
         });

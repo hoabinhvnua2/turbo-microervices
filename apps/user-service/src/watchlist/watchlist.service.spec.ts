@@ -40,10 +40,7 @@ describe('WatchlistService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        WatchlistService,
-        { provide: PrismaService, useValue: prismaMock },
-      ],
+      providers: [WatchlistService, { provide: PrismaService, useValue: prismaMock }],
     }).compile();
     service = module.get(WatchlistService);
   });
@@ -94,12 +91,16 @@ describe('WatchlistService', () => {
 
     it('throws RpcException CONFLICT on duplicate (P2002)', async () => {
       prismaMock.watchlist.create.mockRejectedValue({ code: 'P2002' });
-      await expect(service.add({ userId: 'u1', symbol: 'BTC' })).rejects.toBeInstanceOf(RpcException);
+      await expect(service.add({ userId: 'u1', symbol: 'BTC' })).rejects.toBeInstanceOf(
+        RpcException,
+      );
     });
 
     it('throws RpcException NOT_FOUND when user does not exist (P2003)', async () => {
       prismaMock.watchlist.create.mockRejectedValue({ code: 'P2003' });
-      await expect(service.add({ userId: 'unknown', symbol: 'BTC' })).rejects.toBeInstanceOf(RpcException);
+      await expect(service.add({ userId: 'unknown', symbol: 'BTC' })).rejects.toBeInstanceOf(
+        RpcException,
+      );
     });
 
     it('rethrows unknown errors', async () => {
@@ -127,7 +128,9 @@ describe('WatchlistService', () => {
 
     it('throws RpcException NOT_FOUND when item does not exist', async () => {
       prismaMock.watchlist.deleteMany.mockResolvedValue({ count: 0 });
-      await expect(service.remove({ userId: 'u1', symbol: 'XRP' })).rejects.toBeInstanceOf(RpcException);
+      await expect(service.remove({ userId: 'u1', symbol: 'XRP' })).rejects.toBeInstanceOf(
+        RpcException,
+      );
     });
   });
 
@@ -196,6 +199,23 @@ describe('WatchlistService', () => {
       const result = await service.upsertAlertConfig({ userId: 'u1', symbol: 'BTC' });
       expect(typeof result.createdAt).toBe('string');
       expect(typeof result.updatedAt).toBe('string');
+    });
+
+    it('throws RpcException NOT_FOUND when user does not exist (P2003)', async () => {
+      prismaMock.alertConfig.upsert.mockRejectedValue({ code: 'P2003' });
+      await expect(
+        service.upsertAlertConfig({ userId: 'unknown', symbol: 'BTC' }),
+      ).rejects.toBeInstanceOf(RpcException);
+      await expect(
+        service.upsertAlertConfig({ userId: 'unknown', symbol: 'BTC' }),
+      ).rejects.toMatchObject({ error: { statusCode: 404 } });
+    });
+
+    it('rethrows unknown errors', async () => {
+      prismaMock.alertConfig.upsert.mockRejectedValue(new Error('DB down'));
+      await expect(service.upsertAlertConfig({ userId: 'u1', symbol: 'BTC' })).rejects.toThrow(
+        'DB down',
+      );
     });
   });
 });

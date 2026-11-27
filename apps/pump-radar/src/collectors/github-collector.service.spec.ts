@@ -1,15 +1,25 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { GithubCollectorService, COIN_REPOS } from './github-collector.service';
+import { resetHttpState } from './http';
 
 const makeWeeks = (counts: number[]) =>
   counts.map((total, i) => ({ total, week: 1000000 + i * 604800 }));
+
+const res = (ok: boolean, status: number, data: unknown) =>
+  ({
+    ok,
+    status,
+    headers: { get: () => null },
+    text: jest.fn().mockResolvedValue(typeof data === 'string' ? data : JSON.stringify(data)),
+  }) as any;
 
 describe('GithubCollectorService', () => {
   let service: GithubCollectorService;
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(async () => {
+    resetHttpState();
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         GithubCollectorService,
@@ -18,31 +28,33 @@ describe('GithubCollectorService', () => {
     }).compile();
     service = module.get(GithubCollectorService);
     fetchSpy = jest.spyOn(globalThis, 'fetch');
-    jest.spyOn(globalThis, 'setTimeout').mockImplementation((fn: any) => { fn(); return 0 as any; });
+    jest.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      fn();
+      return 0 as unknown as NodeJS.Timeout;
+    }) as typeof setTimeout);
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    resetHttpState();
+  });
 
   describe('fetchCommitCount', () => {
     it('sums last 4 weeks of commit activity', async () => {
       const weeks52 = makeWeeks(Array(48).fill(5).concat([10, 20, 15, 25]));
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue(weeks52),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, weeks52));
 
       const count = await service.fetchCommitCount('solana-labs', 'solana');
       expect(count).toBe(10 + 20 + 15 + 25);
     });
 
     it('returns null when HTTP 404', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 404 } as any);
+      fetchSpy.mockResolvedValue(res(false, 404, ''));
       expect(await service.fetchCommitCount('unknown', 'repo')).toBeNull();
     });
 
-    it('returns null when GitHub returns 202 (computing stats)', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 202 } as any);
+    it('returns null when GitHub returns 202 (computing stats, empty body)', async () => {
+      fetchSpy.mockResolvedValue(res(true, 202, {}));
       expect(await service.fetchCommitCount('owner', 'repo')).toBeNull();
     });
 
@@ -52,28 +64,17 @@ describe('GithubCollectorService', () => {
     });
 
     it('returns null when response is empty array', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue([]),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, []));
       expect(await service.fetchCommitCount('owner', 'repo')).toBeNull();
     });
 
     it('uses Authorization header when GITHUB_TOKEN is set', async () => {
       const configMock = { get: jest.fn().mockReturnValue('ghp_mytoken') };
       const mod = await Test.createTestingModule({
-        providers: [
-          GithubCollectorService,
-          { provide: ConfigService, useValue: configMock },
-        ],
+        providers: [GithubCollectorService, { provide: ConfigService, useValue: configMock }],
       }).compile();
       const svc = mod.get(GithubCollectorService);
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue(makeWeeks([1, 2, 3, 4])),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, makeWeeks([1, 2, 3, 4])));
 
       await svc.fetchCommitCount('owner', 'repo');
       const callArgs = fetchSpy.mock.calls[0];
@@ -84,11 +85,7 @@ describe('GithubCollectorService', () => {
 
   describe('fetchCommitCounts', () => {
     it('returns data for known symbols', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue(makeWeeks(Array(52).fill(10))),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, makeWeeks(Array(52).fill(10))));
 
       const result = await service.fetchCommitCounts(['SOL', 'AVAX']);
       expect(result.has('SOL')).toBe(true);
@@ -103,11 +100,7 @@ describe('GithubCollectorService', () => {
     });
 
     it('normalises symbol to uppercase before lookup', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: jest.fn().mockResolvedValue(makeWeeks(Array(52).fill(5))),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, makeWeeks(Array(52).fill(5))));
       const result = await service.fetchCommitCounts(['sol']);
       expect(result.has('SOL')).toBe(true);
     });
@@ -122,7 +115,7 @@ describe('GithubCollectorService', () => {
     });
 
     it('all entries have owner and repo', () => {
-      for (const [sym, info] of Object.entries(COIN_REPOS)) {
+      for (const [, info] of Object.entries(COIN_REPOS)) {
         expect(info.owner).toBeTruthy();
         expect(info.repo).toBeTruthy();
       }

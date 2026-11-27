@@ -1,7 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import type { FeatureName, RawFeatures } from '@repo/scoring-core';
+import {
+  DEFAULT_FEATURE_CONFIDENCE,
+  type FeatureConfidences,
+  type FeatureName,
+  type RawFeatures,
+} from '@repo/scoring-core';
 import type { Confidence } from '@repo/contracts';
+
+/** Giá trị + confidence của một feature trong wide-format snapshot JSON. */
+type SnapshotCell = { value: number; confidence: Confidence };
 
 @Injectable()
 export class FeatureStoreService {
@@ -9,16 +17,21 @@ export class FeatureStoreService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  /** Ghi feature point-in-time (upsert — idempotent). */
+  /**
+   * Ghi feature point-in-time (upsert — idempotent).
+   * `confidence` mặc định theo nguồn ({@link DEFAULT_FEATURE_CONFIDENCE}) nếu không truyền —
+   * collector có thể override 'low' khi degrade.
+   */
   async upsertFeature(params: {
     symbol: string;
     group: string;
     name: FeatureName;
     value: number;
-    confidence: Confidence;
+    confidence?: Confidence;
     eventDate: Date;
     asOf: Date;
   }) {
+    const confidence = params.confidence ?? DEFAULT_FEATURE_CONFIDENCE[params.name];
     return this.prisma.feature.upsert({
       where: {
         symbol_name_eventDate_asOf: {
@@ -28,49 +41,65 @@ export class FeatureStoreService {
           asOf: params.asOf,
         },
       },
-      create: { ...params },
-      update: { value: params.value, confidence: params.confidence },
+      create: { ...params, confidence },
+      update: { value: params.value, confidence },
     });
   }
 
   /**
-   * Lấy giá trị as-of D cho từng feature của một coin.
+   * Lấy giá trị + confidence as-of D cho từng feature của một coin.
    * POINT-IN-TIME: chỉ lấy asOf <= date.
    */
-  async getLatestFeaturesAsOf(symbol: string, date: Date): Promise<RawFeatures> {
+  async getLatestFeaturesAsOf(
+    symbol: string,
+    date: Date,
+  ): Promise<{ features: RawFeatures; confidences: FeatureConfidences }> {
     // Lấy record mới nhất cho mỗi (symbol, name) có asOf <= date
-    const rows = await this.prisma.$queryRaw<
-      { name: string; value: number }[]
-    >`
-      SELECT DISTINCT ON (name) name, value
+    const rows = await this.prisma.$queryRaw<{ name: string; value: number; confidence: string }[]>`
+      SELECT DISTINCT ON (name) name, value, confidence
       FROM "Feature"
       WHERE symbol = ${symbol} AND "asOf" <= ${date}
       ORDER BY name, "asOf" DESC
     `;
 
     const features: RawFeatures = {};
+    const confidences: FeatureConfidences = {};
     for (const row of rows) {
       features[row.name as FeatureName] = row.value;
+      confidences[row.name as FeatureName] = row.confidence === 'low' ? 'low' : 'high';
     }
-    return features;
+    return { features, confidences };
   }
 
-  /** Lấy lịch sử feature của coin để tính z-score (tối đa 90 obs gần nhất). */
-  async getFeatureHistory(symbol: string, name: FeatureName, asOf: Date, limit = 90): Promise<number[]> {
+  /**
+   * Lấy lịch sử feature của coin để tính z-score (tối đa 90 obs gần nhất).
+   * H-1: mỗi eventDate chỉ lấy MỘT giá trị = bản revise mới nhất có asOf ≤ D
+   * (DISTINCT ON eventDate) → không lẫn nhiều revision cùng ngày.
+   */
+  async getFeatureHistory(
+    symbol: string,
+    name: FeatureName,
+    asOf: Date,
+    limit = 90,
+  ): Promise<number[]> {
     const rows = await this.prisma.$queryRaw<{ value: number }[]>`
-      SELECT value FROM "Feature"
+      SELECT DISTINCT ON ("eventDate") value
+      FROM "Feature"
       WHERE symbol = ${symbol} AND name = ${name} AND "asOf" <= ${asOf}
-      ORDER BY "eventDate" DESC
+      ORDER BY "eventDate" DESC, "asOf" DESC
       LIMIT ${limit}
     `;
     return rows.map((r: { value: number }) => r.value).reverse(); // chronological order
   }
 
-  /** Lưu wide-format snapshot sau normalize (read-model). */
+  /**
+   * Lưu wide-format snapshot sau normalize (read-model).
+   * `features` giờ là map name → {value, confidence} để scoring down-weight feature 'low'.
+   */
   async upsertSnapshot(params: {
     symbol: string;
     scoredAt: Date;
-    features: Record<string, number>;
+    features: Record<string, SnapshotCell>;
     confidence: Confidence;
   }) {
     return this.prisma.featureSnapshot.upsert({
@@ -80,14 +109,60 @@ export class FeatureStoreService {
     });
   }
 
-  /** Lấy snapshot mới nhất của toàn universe tại một thời điểm. */
-  async getLatestSnapshots(scoredAt: Date): Promise<Map<string, Record<string, number>>> {
+  /** H-3: Upsert nhiều snapshot trong MỘT transaction (atomic — tránh snapshot nửa vời). */
+  async upsertSnapshotsAtomic(
+    items: Array<{
+      symbol: string;
+      scoredAt: Date;
+      features: Record<string, SnapshotCell>;
+      confidence: Confidence;
+    }>,
+  ): Promise<void> {
+    if (items.length === 0) return;
+    await this.prisma.$transaction(
+      items.map((p) =>
+        this.prisma.featureSnapshot.upsert({
+          where: { symbol_scoredAt: { symbol: p.symbol, scoredAt: p.scoredAt } },
+          create: {
+            symbol: p.symbol,
+            scoredAt: p.scoredAt,
+            features: p.features,
+            confidence: p.confidence,
+          },
+          update: { features: p.features, confidence: p.confidence },
+        }),
+      ),
+    );
+  }
+
+  /**
+   * Lấy snapshot mới nhất của toàn universe tại một thời điểm.
+   * Trả value-map + confidence-map cho mỗi coin (tách từ wide-format JSON).
+   * Chấp nhận cả shape cũ (name → number) lẫn mới (name → {value, confidence}).
+   */
+  async getLatestSnapshots(
+    scoredAt: Date,
+  ): Promise<Map<string, { features: RawFeatures; confidences: FeatureConfidences }>> {
     const rows = await this.prisma.featureSnapshot.findMany({
       where: { scoredAt },
       select: { symbol: true, features: true },
     });
-    const map = new Map<string, Record<string, number>>();
-    for (const row of rows) map.set(row.symbol, row.features as Record<string, number>);
+    const map = new Map<string, { features: RawFeatures; confidences: FeatureConfidences }>();
+    for (const row of rows) {
+      const stored = row.features as Record<string, number | SnapshotCell>;
+      const features: RawFeatures = {};
+      const confidences: FeatureConfidences = {};
+      for (const [name, cell] of Object.entries(stored)) {
+        if (typeof cell === 'number') {
+          features[name as FeatureName] = cell;
+          confidences[name as FeatureName] = 'high';
+        } else {
+          features[name as FeatureName] = cell.value;
+          confidences[name as FeatureName] = cell.confidence === 'low' ? 'low' : 'high';
+        }
+      }
+      map.set(row.symbol, { features, confidences });
+    }
     return map;
   }
 
@@ -115,20 +190,28 @@ export class FeatureStoreService {
   ): Promise<Map<string, Partial<Record<FeatureName, number[]>>>> {
     if (symbols.length === 0) return new Map();
 
+    // H-1: DISTINCT ON (symbol, name, eventDate) → một giá trị / ngày (latest asOf),
+    // nhất quán với getFeatureHistory. Order eventDate DESC để JS lấy 90 ngày gần nhất.
     const rows = await this.prisma.$queryRaw<{ symbol: string; name: string; value: number }[]>`
-      SELECT symbol, name, value
+      SELECT DISTINCT ON (symbol, name, "eventDate") symbol, name, value
       FROM "Feature"
       WHERE symbol = ANY(${symbols}) AND "asOf" <= ${date}
-      ORDER BY symbol, name, "asOf" DESC
+      ORDER BY symbol, name, "eventDate" DESC, "asOf" DESC
     `;
 
     // Build map: symbol → feature → values (DESC order from query, need to reverse per group)
     const tempMap = new Map<string, Map<string, number[]>>();
     for (const row of rows) {
       let symMap = tempMap.get(row.symbol);
-      if (!symMap) { symMap = new Map(); tempMap.set(row.symbol, symMap); }
+      if (!symMap) {
+        symMap = new Map();
+        tempMap.set(row.symbol, symMap);
+      }
       let vals = symMap.get(row.name);
-      if (!vals) { vals = []; symMap.set(row.name, vals); }
+      if (!vals) {
+        vals = [];
+        symMap.set(row.name, vals);
+      }
       if (vals.length < limit) vals.push(row.value);
     }
 
@@ -149,7 +232,15 @@ export class FeatureStoreService {
    */
   async storePriceCandles(
     symbol: string,
-    candles: Array<{ date: string; open: number; high: number; low: number; close: number; volume: number; quoteVol: number }>,
+    candles: Array<{
+      date: string;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+      quoteVol: number;
+    }>,
   ): Promise<void> {
     if (candles.length === 0) return;
     await this.prisma.priceCandle.createMany({

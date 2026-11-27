@@ -25,9 +25,9 @@ import {
 const P0_MODEL_CONFIG: ModelConfig = {
   ...DEFAULT_MODEL_CONFIG,
   weights: {
-    technical: 0.60,   // 5 features: rsVsBtc, volSurge, volAccel, breakoutDist, bbSqueeze
-    derivatives: 0.40, // 1 feature: funding rate
-    onchain: 0,        // không có data → loại noise
+    technical: 0.6, // 5 features: rsVsBtc, volSurge, volAccel, breakoutDist, bbSqueeze
+    derivatives: 0.4, // 1 feature: funding rate
+    onchain: 0, // không có data → loại noise
     narrative: 0,
     fundamental: 0,
   },
@@ -35,6 +35,7 @@ const P0_MODEL_CONFIG: ModelConfig = {
 
 import { computeLabel } from '../../src/validate/label.js';
 import { buildReport, buildHalfReports } from '../../src/validate/metrics.js';
+import { passesLiquidityFilter } from '../../src/validate/liquidity.js';
 import type { DailyCandle, FundingRecord, DayResult } from '../../src/validate/types.js';
 
 import {
@@ -50,9 +51,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../../validation-data');
 
 // ─── Config ───────────────────────────────────────────────────────────────────
-const WARMUP_DAYS = 210;   // bbSqueeze cần 200+, dùng 210 để an toàn
+const WARMUP_DAYS = 210; // bbSqueeze cần 200+, dùng 210 để an toàn
 const LABEL_HORIZON = 14;
-const PUMP_THRESHOLD = 0.30;
+const PUMP_THRESHOLD = 0.3;
 const TOP_K = 10;
 const MIN_COIN_DAYS = WARMUP_DAYS + LABEL_HORIZON; // 224
 
@@ -80,7 +81,11 @@ async function main() {
   }
 
   // ─── Load data ──────────────────────────────────────────────────────────────
-  interface UniverseEntry { symbol: string; binancePair: string; rank: number }
+  interface UniverseEntry {
+    symbol: string;
+    binancePair: string;
+    rank: number;
+  }
   const universe = loadJson<UniverseEntry[]>(path.join(DATA_DIR, 'universe.json'));
   const btcCandles = loadJson<DailyCandle[]>(path.join(DATA_DIR, 'btc.json'));
   const btcClosesFull = btcCandles.map((c) => c.close);
@@ -93,6 +98,7 @@ async function main() {
     dates: string[];
     coinCloses: number[];
     btcCloses: number[];
+    quoteVols: number[]; // M-4: USDT volume aligned by date, for liquidity gate
     series: ReturnType<typeof buildFeatureSeries>;
   }
 
@@ -104,9 +110,7 @@ async function main() {
     if (!fs.existsSync(klinesPath)) continue;
 
     const candles = loadJson<DailyCandle[]>(klinesPath);
-    const fundingRecords = fs.existsSync(fundingPath)
-      ? loadJson<FundingRecord[]>(fundingPath)
-      : [];
+    const fundingRecords = fs.existsSync(fundingPath) ? loadJson<FundingRecord[]>(fundingPath) : [];
 
     const aligned = alignToBtc(candles, btcCandles);
     // chỉ giữ coin có đủ lịch sử (ít nhất WARMUP+LABEL)
@@ -127,6 +131,7 @@ async function main() {
       dates: aligned.dates,
       coinCloses: aligned.coinCloses,
       btcCloses: aligned.btcCloses,
+      quoteVols: aligned.coinQuoteVols,
       series,
     });
   }
@@ -170,6 +175,12 @@ async function main() {
       const coinIdx = coinDateIdx.get(cd.symbol)?.get(date);
       if (coinIdx === undefined || coinIdx < WARMUP_DAYS) continue; // cần đủ warmup
 
+      // M-4: áp cùng liquidity gate như live (minQuoteVol) AS-OF ngày D —
+      // nếu không, micro-cap thanh khoản thấp lọt vào universe → lift lạc quan giả.
+      if (!passesLiquidityFilter(cd.quoteVols[coinIdx], P0_MODEL_CONFIG.thresholds.minQuoteVol)) {
+        continue;
+      }
+
       rawMap.set(cd.symbol, getRawFeaturesAt(cd.series, coinIdx));
       histMap.set(cd.symbol, getHistoriesAt(cd.series, coinIdx));
       momentumMap.set(cd.symbol, getMomentum30d(cd.coinCloses, cd.btcCloses, coinIdx));
@@ -205,7 +216,18 @@ async function main() {
     for (const cd of coinDataList) {
       const coinIdx = coinDateIdx.get(cd.symbol)?.get(date);
       if (coinIdx === undefined) continue;
-      const label = computeLabel(cd.coinCloses, cd.btcCloses, coinIdx, PUMP_THRESHOLD, LABEL_HORIZON);
+      // M-4: label/base-rate chỉ tính trên universe đã qua liquidity gate,
+      // để base rate backtest = base rate live (không trộn micro-cap).
+      if (!passesLiquidityFilter(cd.quoteVols[coinIdx], P0_MODEL_CONFIG.thresholds.minQuoteVol)) {
+        continue;
+      }
+      const label = computeLabel(
+        cd.coinCloses,
+        cd.btcCloses,
+        coinIdx,
+        PUMP_THRESHOLD,
+        LABEL_HORIZON,
+      );
       if (label === 1) pumped.push(cd.symbol);
     }
 
@@ -220,17 +242,19 @@ async function main() {
 
   // Rank accuracy: trung bình % pumped coins nằm trong top-K (nếu pump mà nằm top-10 → hit)
   // Metric bổ sung khi base rate cao làm precision@10 bão hòa.
-  const pumpedInTop10 = results.reduce((s, r) => {
-    const top10Set = new Set(r.modelTop10);
-    const caught = r.pumped.filter((c) => top10Set.has(c)).length;
-    return s + (r.pumped.length > 0 ? caught / r.pumped.length : 0);
-  }, 0) / (results.filter((r) => r.pumped.length > 0).length || 1);
+  const pumpedInTop10 =
+    results.reduce((s, r) => {
+      const top10Set = new Set(r.modelTop10);
+      const caught = r.pumped.filter((c) => top10Set.has(c)).length;
+      return s + (r.pumped.length > 0 ? caught / r.pumped.length : 0);
+    }, 0) / (results.filter((r) => r.pumped.length > 0).length || 1);
 
-  const momentumInTop10 = results.reduce((s, r) => {
-    const top10Set = new Set(r.momentumTop10);
-    const caught = r.pumped.filter((c) => top10Set.has(c)).length;
-    return s + (r.pumped.length > 0 ? caught / r.pumped.length : 0);
-  }, 0) / (results.filter((r) => r.pumped.length > 0).length || 1);
+  const momentumInTop10 =
+    results.reduce((s, r) => {
+      const top10Set = new Set(r.momentumTop10);
+      const caught = r.pumped.filter((c) => top10Set.has(c)).length;
+      return s + (r.pumped.length > 0 ? caught / r.pumped.length : 0);
+    }, 0) / (results.filter((r) => r.pumped.length > 0).length || 1);
 
   const randomExpected = TOP_K / universeSize;
 
@@ -240,7 +264,9 @@ async function main() {
   console.log(' VALIDATION REPORT');
   console.log('='.repeat(52));
   console.log(`Universe: ${universeSize} coins    Window: ${results.length} days`);
-  console.log(`Label:    coin−BTC ≥ +${(PUMP_THRESHOLD * 100).toFixed(0)}% trong ${LABEL_HORIZON} ngày (max run-up)`);
+  console.log(
+    `Label:    coin−BTC ≥ +${(PUMP_THRESHOLD * 100).toFixed(0)}% trong ${LABEL_HORIZON} ngày (max run-up)`,
+  );
   console.log('');
 
   function printPeriod(label: string, r: typeof full) {
@@ -248,9 +274,15 @@ async function main() {
     console.log(` ${label} (${r.totalDays} days)`);
     console.log(line);
     console.log(`  Base rate:         ${pct(r.baseRate, 2).padEnd(8)} ${bar(r.baseRate)}`);
-    console.log(`  Random top-${TOP_K}:    ${pct(r.randomPrecision10).padEnd(8)} ${bar(r.randomPrecision10)}`);
-    console.log(`  Momentum top-${TOP_K}:  ${pct(r.momentumPrecision10).padEnd(8)} ${bar(r.momentumPrecision10)}`);
-    console.log(`  Model top-${TOP_K}:     ${pct(r.modelPrecision10).padEnd(8)} ${bar(r.modelPrecision10)}`);
+    console.log(
+      `  Random top-${TOP_K}:    ${pct(r.randomPrecision10).padEnd(8)} ${bar(r.randomPrecision10)}`,
+    );
+    console.log(
+      `  Momentum top-${TOP_K}:  ${pct(r.momentumPrecision10).padEnd(8)} ${bar(r.momentumPrecision10)}`,
+    );
+    console.log(
+      `  Model top-${TOP_K}:     ${pct(r.modelPrecision10).padEnd(8)} ${bar(r.modelPrecision10)}`,
+    );
     console.log(`  Lift vs random:    ${r.lift.toFixed(2)}×`);
     console.log(`  KPI (lift ≥ 2×):   ${r.kpiPass ? '✓ PASS' : '✗ FAIL'}`);
     console.log('');

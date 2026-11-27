@@ -18,10 +18,7 @@ describe('CollectorHealthService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        CollectorHealthService,
-        { provide: PrismaService, useValue: prismaMock },
-      ],
+      providers: [CollectorHealthService, { provide: PrismaService, useValue: prismaMock }],
     }).compile();
     service = module.get(CollectorHealthService);
   });
@@ -30,9 +27,7 @@ describe('CollectorHealthService', () => {
 
   describe('checkCoverage', () => {
     it('is healthy when all symbols covered', async () => {
-      prismaMock.feature.findMany.mockResolvedValue(
-        SYMBOLS.map((symbol) => ({ symbol })),
-      );
+      prismaMock.feature.findMany.mockResolvedValue(SYMBOLS.map((symbol) => ({ symbol })));
       const report = await service.checkCoverage(DATE, SYMBOLS);
       expect(report.isHealthy).toBe(true);
       expect(report.foundSymbols).toBe(5);
@@ -43,7 +38,9 @@ describe('CollectorHealthService', () => {
     it('is unhealthy when coverage < 80%', async () => {
       // Only 3 of 5 covered = 60%
       prismaMock.feature.findMany.mockResolvedValue([
-        { symbol: 'BTC' }, { symbol: 'ETH' }, { symbol: 'SOL' },
+        { symbol: 'BTC' },
+        { symbol: 'ETH' },
+        { symbol: 'SOL' },
       ]);
       const report = await service.checkCoverage(DATE, SYMBOLS);
       expect(report.isHealthy).toBe(false);
@@ -54,7 +51,10 @@ describe('CollectorHealthService', () => {
     it('is healthy at exactly 80% coverage', async () => {
       // 4 of 5 = 80%
       prismaMock.feature.findMany.mockResolvedValue([
-        { symbol: 'BTC' }, { symbol: 'ETH' }, { symbol: 'SOL' }, { symbol: 'NEAR' },
+        { symbol: 'BTC' },
+        { symbol: 'ETH' },
+        { symbol: 'SOL' },
+        { symbol: 'NEAR' },
       ]);
       const report = await service.checkCoverage(DATE, SYMBOLS);
       expect(report.coveragePct).toBeCloseTo(0.8, 5);
@@ -68,13 +68,9 @@ describe('CollectorHealthService', () => {
     });
 
     it('reports correct gapSymbols', async () => {
-      prismaMock.feature.findMany.mockResolvedValue([
-        { symbol: 'BTC' }, { symbol: 'ETH' },
-      ]);
+      prismaMock.feature.findMany.mockResolvedValue([{ symbol: 'BTC' }, { symbol: 'ETH' }]);
       const report = await service.checkCoverage(DATE, SYMBOLS);
-      expect(report.gapSymbols).toEqual(
-        expect.arrayContaining(['SOL', 'NEAR', 'AVAX']),
-      );
+      expect(report.gapSymbols).toEqual(expect.arrayContaining(['SOL', 'NEAR', 'AVAX']));
       expect(report.gapSymbols).not.toContain('BTC');
       expect(report.gapSymbols).not.toContain('ETH');
     });

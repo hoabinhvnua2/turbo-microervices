@@ -1,4 +1,10 @@
-import { computePrecision10, computeBaseRate, randomPrecisionK, buildReport, buildHalfReports } from './metrics';
+import {
+  computePrecision10,
+  computeBaseRate,
+  randomPrecisionK,
+  buildReport,
+  buildHalfReports,
+} from './metrics';
 import type { DayResult } from './types';
 
 function day(
@@ -12,18 +18,12 @@ function day(
 
 describe('computePrecision10', () => {
   it('mỗi ngày đều có ≥1 pump trong top-10 → 1.0', () => {
-    const results = [
-      day(['A', 'B'], ['A'], ['A']),
-      day(['C', 'D'], ['C'], ['C']),
-    ];
+    const results = [day(['A', 'B'], ['A'], ['A']), day(['C', 'D'], ['C'], ['C'])];
     expect(computePrecision10(results, true)).toBe(1.0);
   });
 
   it('không ngày nào có pump trong top-10 → 0.0', () => {
-    const results = [
-      day(['A', 'B'], ['X'], ['C']),
-      day(['D', 'E'], ['Y'], ['F']),
-    ];
+    const results = [day(['A', 'B'], ['X'], ['C']), day(['D', 'E'], ['Y'], ['F'])];
     expect(computePrecision10(results, true)).toBe(0.0);
   });
 
@@ -57,10 +57,7 @@ describe('computePrecision10', () => {
 
 describe('computeBaseRate', () => {
   it('1 pump/ngày trong universe 10 coin → 0.1', () => {
-    const results = [
-      day([], [], ['A']),
-      day([], [], ['B']),
-    ];
+    const results = [day([], [], ['A']), day([], [], ['B'])];
     expect(computeBaseRate(results, 10)).toBeCloseTo(0.1, 5);
   });
 
@@ -77,11 +74,7 @@ describe('computeBaseRate', () => {
   });
 
   it('2 pumps/ngày trong 10 coins, 3 ngày → 0.2', () => {
-    const results = [
-      day([], [], ['A', 'B']),
-      day([], [], ['C', 'D']),
-      day([], [], ['E', 'F']),
-    ];
+    const results = [day([], [], ['A', 'B']), day([], [], ['C', 'D']), day([], [], ['E', 'F'])];
     // 6 pumps / (3 × 10) = 0.2
     expect(computeBaseRate(results, 10)).toBeCloseTo(0.2, 5);
   });
@@ -103,7 +96,7 @@ describe('randomPrecisionK', () => {
 
   it('baseRate=0.10 k=10 → ~0.651', () => {
     // 1 - 0.90^10 ≈ 0.6513
-    expect(randomPrecisionK(0.10, 10)).toBeCloseTo(0.6513, 3);
+    expect(randomPrecisionK(0.1, 10)).toBeCloseTo(0.6513, 3);
   });
 
   it('k=1 → bằng baseRate', () => {
@@ -116,10 +109,7 @@ describe('buildReport', () => {
     // base_rate = 1/10 = 0.1, randP10 = 1 - 0.9^10 ≈ 0.651
     // modelP10: mọi ngày trong top-10 đều pump → 1.0
     // lift = 1.0 / 0.651 ≈ 1.54 → kpiPass=false
-    const results = [
-      day(['A'], ['A'], ['A']),
-      day(['B'], ['B'], ['B']),
-    ];
+    const results = [day(['A'], ['A'], ['A']), day(['B'], ['B'], ['B'])];
     const report = buildReport(results, 10, 'full');
     expect(report.totalDays).toBe(2);
     expect(report.modelPrecision10).toBe(1.0);
@@ -146,9 +136,9 @@ describe('buildHalfReports', () => {
   it('chia đôi đúng — 4 days → each half = 2 days', () => {
     const results = [
       day(['A'], ['A'], ['A'], '2024-01-01'),
-      day(['B'], ['B'], [],    '2024-01-02'),
+      day(['B'], ['B'], [], '2024-01-02'),
       day(['C'], ['C'], ['C'], '2024-01-03'),
-      day(['D'], ['D'], [],    '2024-01-04'),
+      day(['D'], ['D'], [], '2024-01-04'),
     ];
     const { firstHalf, secondHalf } = buildHalfReports(results, 10);
     expect(firstHalf.totalDays).toBe(2);

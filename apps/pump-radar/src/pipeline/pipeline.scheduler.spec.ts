@@ -13,10 +13,7 @@ describe('PipelineScheduler', () => {
     jest.clearAllMocks();
 
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        PipelineScheduler,
-        { provide: PipelineService, useValue: pipelineServiceMock },
-      ],
+      providers: [PipelineScheduler, { provide: PipelineService, useValue: pipelineServiceMock }],
     }).compile();
     scheduler = module.get(PipelineScheduler);
   });

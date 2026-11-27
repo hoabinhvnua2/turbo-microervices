@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { scoreColor, regimeLabel, formatFeatureName, contributionColor } from './helpers';
+import {
+  scoreColor,
+  regimeLabel,
+  formatFeatureName,
+  contributionColor,
+  reasonBarPct,
+} from './helpers';
 
 describe('scoreColor', () => {
   it('returns red for high scores (≥75)', () => {
@@ -61,5 +67,26 @@ describe('contributionColor', () => {
   it('returns muted for low contributions (<0.05)', () => {
     expect(contributionColor(0)).toBe('#6b7280');
     expect(contributionColor(0.04)).toBe('#6b7280');
+  });
+});
+
+describe('reasonBarPct', () => {
+  it('maps normalizedValue 0..1 to 0..100', () => {
+    expect(reasonBarPct(0)).toBe(0);
+    expect(reasonBarPct(0.5)).toBe(50);
+    expect(reasonBarPct(1)).toBe(100);
+    expect(reasonBarPct(0.823)).toBeCloseTo(82.3);
+  });
+
+  it('clamps out-of-range values to [0, 100]', () => {
+    expect(reasonBarPct(1.5)).toBe(100);
+    expect(reasonBarPct(-0.3)).toBe(0);
+  });
+
+  it('returns 0 for null/undefined/NaN/Infinity (no NaN% width)', () => {
+    expect(reasonBarPct(null)).toBe(0);
+    expect(reasonBarPct(undefined)).toBe(0);
+    expect(reasonBarPct(NaN)).toBe(0);
+    expect(reasonBarPct(Infinity)).toBe(0);
   });
 });

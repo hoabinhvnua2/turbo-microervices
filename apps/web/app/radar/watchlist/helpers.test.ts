@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { formatWatchlistItem, formatAlertConfig, sortWatchlist } from './helpers';
+import type { AlertConfigDto } from '@repo/contracts';
+import {
+  formatWatchlistItem,
+  formatAlertConfig,
+  sortWatchlist,
+  buildAlertConfigMap,
+} from './helpers';
 
 const makeItem = (overrides = {}) => ({
   id: 'wl-1',
@@ -49,7 +55,9 @@ describe('formatAlertConfig', () => {
   });
 
   it('returns threshold string when active', () => {
-    expect(formatAlertConfig(makeAlertConfig({ minPumpScore: 80, isActive: true }))).toBe('Alert ≥ 80');
+    expect(formatAlertConfig(makeAlertConfig({ minPumpScore: 80, isActive: true }))).toBe(
+      'Alert ≥ 80',
+    );
   });
 
   it('uses minPumpScore in the label', () => {
@@ -83,5 +91,46 @@ describe('sortWatchlist', () => {
   it('handles single item', () => {
     const items = [makeItem({ symbol: 'ETH' })];
     expect(sortWatchlist(items)).toHaveLength(1);
+  });
+});
+
+describe('buildAlertConfigMap', () => {
+  const fulfilled = (
+    value: AlertConfigDto | null,
+  ): PromiseSettledResult<AlertConfigDto | null> => ({
+    status: 'fulfilled',
+    value,
+  });
+  const rejected = (reason: unknown): PromiseSettledResult<AlertConfigDto | null> => ({
+    status: 'rejected',
+    reason,
+  });
+
+  it('maps symbols to their fulfilled configs (happy path)', () => {
+    const btc = makeAlertConfig({ symbol: 'BTC', minPumpScore: 80 });
+    const map = buildAlertConfigMap(['BTC', 'ETH'], [fulfilled(btc), fulfilled(null)]);
+    expect(map.get('BTC')).toEqual(btc);
+    expect(map.get('ETH')).toBeNull();
+    expect(formatAlertConfig(map.get('BTC') ?? null)).toBe('Alert ≥ 80');
+    expect(formatAlertConfig(map.get('ETH') ?? null)).toBe('No alert');
+  });
+
+  it('maps a rejected fetch to null (table does not crash)', () => {
+    const map = buildAlertConfigMap(['BTC'], [rejected(new Error('boom'))]);
+    expect(map.get('BTC')).toBeNull();
+    expect(formatAlertConfig(map.get('BTC') ?? null)).toBe('No alert');
+  });
+
+  it('handles empty input', () => {
+    const map = buildAlertConfigMap([], []);
+    expect(map.size).toBe(0);
+  });
+
+  it('missing result for a symbol maps to null', () => {
+    const map = buildAlertConfigMap(
+      ['BTC', 'ETH'],
+      [fulfilled(makeAlertConfig({ symbol: 'BTC' }))],
+    );
+    expect(map.get('ETH')).toBeNull();
   });
 });

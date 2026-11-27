@@ -1,13 +1,14 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { clampWindowDays } from '../scoring/scoring.service';
 
 export interface CollectorHealthReport {
-  date: string;             // ISO date "YYYY-MM-DD"
+  date: string; // ISO date "YYYY-MM-DD"
   expectedSymbols: number;
   foundSymbols: number;
-  coveragePct: number;      // foundSymbols / expectedSymbols
-  gapSymbols: string[];     // symbols with no feature for this date
-  isHealthy: boolean;       // coveragePct >= MIN_COVERAGE_PCT
+  coveragePct: number; // foundSymbols / expectedSymbols
+  gapSymbols: string[]; // symbols with no feature for this date
+  isHealthy: boolean; // coveragePct >= MIN_COVERAGE_PCT
 }
 
 /** Minimum fraction of expected symbols that must have at least one feature. */
@@ -27,7 +28,9 @@ export class CollectorHealthService {
    * @param expected  - Expected symbols for this run
    */
   async checkCoverage(date: Date, expected: string[]): Promise<CollectorHealthReport> {
-    const dayStart = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+    const dayStart = new Date(
+      Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+    );
     const dayEnd = new Date(dayStart.getTime() + 86_400_000);
 
     const rows = await this.prisma.feature.findMany({
@@ -73,10 +76,14 @@ export class CollectorHealthService {
   async getRecentHealth(days = 7, expectedCount = 60): Promise<CollectorHealthReport[]> {
     const results: CollectorHealthReport[] = [];
     const now = new Date();
+    // M-2: bound loop so a huge/negative `days` can't DoS (one query per day).
+    const safeDays = clampWindowDays(days);
 
-    for (let i = 0; i < days; i++) {
+    for (let i = 0; i < safeDays; i++) {
       const date = new Date(now.getTime() - i * 86_400_000);
-      const dayStart = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+      const dayStart = new Date(
+        Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+      );
       const dayEnd = new Date(dayStart.getTime() + 86_400_000);
 
       const count = await this.prisma.feature.count({

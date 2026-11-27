@@ -4,15 +4,51 @@ const BASE = 'https://api.coingecko.com/api/v3';
 
 // Stablecoins và tokens cần loại khỏi universe
 const STABLE_SYMBOLS = new Set([
-  'usdt', 'usdc', 'busd', 'dai', 'tusd', 'fdusd', 'usdp', 'gusd', 'pyusd',
-  'susd', 'frax', 'lusd', 'mim', 'usdd', 'crvusd', 'gho', 'usdb', 'eurc',
-  'eurs', 'steur', 'eurt', 'usde', 'usds', 'usd0', 'usdx', 'fxusd',
+  'usdt',
+  'usdc',
+  'busd',
+  'dai',
+  'tusd',
+  'fdusd',
+  'usdp',
+  'gusd',
+  'pyusd',
+  'susd',
+  'frax',
+  'lusd',
+  'mim',
+  'usdd',
+  'crvusd',
+  'gho',
+  'usdb',
+  'eurc',
+  'eurs',
+  'steur',
+  'eurt',
+  'usde',
+  'usds',
+  'usd0',
+  'usdx',
+  'fxusd',
 ]);
 
 // Tokens bị loại vì là wrapped/LST của BTC hay ETH
 const EXCLUDED_SYMBOLS = new Set([
-  'btc', 'eth', 'wbtc', 'weth', 'wbnb', 'steth', 'cbeth', 'reth',
-  'lseth', 'wsteth', 'bbtc', 'ebtc', 'hbtc', 'tbtc', 'sbtc',
+  'btc',
+  'eth',
+  'wbtc',
+  'weth',
+  'wbnb',
+  'steth',
+  'cbeth',
+  'reth',
+  'lseth',
+  'wsteth',
+  'bbtc',
+  'ebtc',
+  'hbtc',
+  'tbtc',
+  'sbtc',
 ]);
 
 interface CoinGeckoMarket {
@@ -25,8 +61,8 @@ interface CoinGeckoMarket {
 }
 
 export interface UniverseEntry {
-  cgId: string;       // CoinGecko ID (e.g., near-protocol)
-  symbol: string;     // uppercase (e.g., NEAR)
+  cgId: string; // CoinGecko ID (e.g., near-protocol)
+  symbol: string; // uppercase (e.g., NEAR)
   name: string;
   rank: number;
   binancePair: string; // e.g., NEARUSDT

@@ -12,3 +12,6 @@ coverage
 
 # Phase 0 validation data (local only — không commit raw market data)
 apps/pump-radar/validation-data/
+
+# Prisma generated clients (per-app output — sinh bằng `prisma generate`)
+apps/*/src/generated/

@@ -1,0 +1,26 @@
+{
+  "//": "MẪU hook — CHƯA kích hoạt. Để bật: merge khối 'hooks' này vào .claude/settings.json (xem README.md cùng thư mục).",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/check-test-companion.mjs\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/run-tests-on-stop.mjs\""
+          }
+        ]
+      }
+    ]
+  }
+}

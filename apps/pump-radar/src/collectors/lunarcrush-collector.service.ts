@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { HttpError, httpGetJson } from './http';
 
 interface LunarCrushCoin {
   symbol?: string | null;
@@ -36,18 +37,11 @@ export class LunarCrushCollectorService {
     }
 
     try {
-      const res = await fetch(`${LunarCrushCollectorService.BASE}?key=${encodeURIComponent(key)}`);
+      // API key passed as header rather than query string (less leak-prone in logs).
+      const body = await httpGetJson<LunarCrushResponse>(LunarCrushCollectorService.BASE, {
+        headers: { Authorization: `Bearer ${key}` },
+      });
 
-      if (res.status === 401 || res.status === 403) {
-        this.logger.warn('LunarCrush: auth error — check LUNARCRUSH_API_KEY');
-        return new Map();
-      }
-      if (!res.ok) {
-        this.logger.warn(`LunarCrush: HTTP ${res.status}`);
-        return new Map();
-      }
-
-      const body = (await res.json()) as LunarCrushResponse;
       const targetSet = new Set(symbols.map((s) => s.toUpperCase()));
       const result = new Map<string, number>();
 
@@ -63,7 +57,11 @@ export class LunarCrushCollectorService {
       this.logger.log(`LunarCrush: ${result.size}/${symbols.length} mindshare values fetched`);
       return result;
     } catch (err) {
-      this.logger.warn(`LunarCrush error: ${(err as Error).message}`);
+      if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
+        this.logger.warn('LunarCrush: auth error — check LUNARCRUSH_API_KEY');
+      } else {
+        this.logger.warn(`LunarCrush error: ${(err as Error).message}`);
+      }
       return new Map();
     }
   }

@@ -8,8 +8,18 @@ const FUTURES_BASE = 'https://fapi.binance.com';
 export const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 type BinanceKlineRow = [
-  number, string, string, string, string, string,  // openTime, o, h, l, c, vol
-  number, string, number, string, string, string,  // closeTime, quoteVol, trades, ...
+  number,
+  string,
+  string,
+  string,
+  string,
+  string, // openTime, o, h, l, c, vol
+  number,
+  string,
+  number,
+  string,
+  string,
+  string, // closeTime, quoteVol, trades, ...
 ];
 
 /**
@@ -46,10 +56,7 @@ interface BinanceFundingRow {
  * Trả funding rates trung bình theo ngày (funding xảy ra 3 lần/ngày).
  * Trả [] nếu coin không có futures.
  */
-export async function fetchFundingRates(
-  symbol: string,
-  limit = 100,
-): Promise<FundingRecord[]> {
+export async function fetchFundingRates(symbol: string, limit = 100): Promise<FundingRecord[]> {
   const url = `${FUTURES_BASE}/fapi/v1/fundingRate?symbol=${encodeURIComponent(symbol)}&limit=${limit}`;
   const res = await fetch(url);
   if (!res.ok) return []; // không phải mọi coin đều có futures

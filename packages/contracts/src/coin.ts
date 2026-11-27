@@ -20,7 +20,9 @@ export interface UniverseSnapshotDto {
 
 // ─── Feature ────────────────────────────────────────────────────────────────
 
-export type FeatureGroup = 'market' | 'onchain' | 'social' | 'fundamental' | 'derivatives';
+// Phải khớp FEATURE_GROUP của @repo/scoring-core (ingest ghi group = FEATURE_GROUP[name]).
+export type FeatureGroup =
+  'technical' | 'derivatives' | 'onchain' | 'social' | 'narrative' | 'fundamental';
 export type Confidence = 'high' | 'low';
 
 export interface FeatureDto {
@@ -30,7 +32,7 @@ export interface FeatureDto {
   value: number;
   confidence: Confidence;
   eventDate: string; // ISO
-  asOf: string;      // point-in-time: thời điểm giá trị này được biết
+  asOf: string; // point-in-time: thời điểm giá trị này được biết
 }
 
 /** Wide-format snapshot đã resolve as-of + normalize — scoring/dashboard đọc từ đây. */
@@ -43,10 +45,11 @@ export interface FeatureSnapshotDto {
 
 // ─── Score ───────────────────────────────────────────────────────────────────
 
+// Phải khớp ReasonItem của @repo/scoring-core (score.processor lưu thẳng reasons).
 export interface ScoreReasonItem {
   feature: string;
-  contribution: number; // 0..1
-  percentile: number;   // cross-sectional percentile
+  normalizedValue: number; // 0..1 — độ "sáng" của feature đã normalize
+  contribution: number; // đóng góp vào pumpScore (thang điểm, không phải %)
 }
 
 export interface ScoreDto {
@@ -89,7 +92,7 @@ export interface SignalDto {
 export interface CoinSignalFiredEvent {
   signalId: string;
   symbol: string;
-  firedAt: string;    // ISO string
+  firedAt: string; // ISO string
   pumpScore: number;
   severity: SignalSeverity;
   reason: string;

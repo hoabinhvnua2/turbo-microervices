@@ -22,10 +22,7 @@ describe('NotificationsService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        NotificationsService,
-        { provide: TelegramService, useValue: telegramMock },
-      ],
+      providers: [NotificationsService, { provide: TelegramService, useValue: telegramMock }],
     }).compile();
     service = module.get(NotificationsService);
   });
@@ -36,15 +33,21 @@ describe('NotificationsService', () => {
     expect(telegramMock.sendSignalAlert).toHaveBeenCalledWith(mockSignal);
   });
 
-  it('handleSignal — không throw dù telegram fail', async () => {
+  it('handleSignal — KHÔNG throw dù telegram fail (event handler không crash)', async () => {
     telegramMock.sendSignalAlert.mockRejectedValue(new Error('Network'));
-    await expect(service.handleSignal(mockSignal)).rejects.toBeInstanceOf(Error);
-    // TelegramService tự handle error nội bộ — test verify service gọi đúng
+    // Lớp phòng vệ: handleSignal nuốt lỗi → resolve, không reject.
+    await expect(service.handleSignal(mockSignal)).resolves.toBeUndefined();
+    expect(telegramMock.sendSignalAlert).toHaveBeenCalledWith(mockSignal);
   });
 
   it('sendWelcome — log, không throw', async () => {
     await expect(
-      service.sendWelcome({ email: 'a@b.com', name: 'Binh', id: '1', occurredAt: new Date().toISOString() }),
+      service.sendWelcome({
+        email: 'a@b.com',
+        name: 'Binh',
+        id: '1',
+        occurredAt: new Date().toISOString(),
+      }),
     ).resolves.toBeUndefined();
   });
 

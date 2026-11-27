@@ -33,7 +33,9 @@ const GRID_LEVELS = [0.25, 0.5, 0.75, 1.0];
 
 function gridPath(level: number): string {
   const pts = ANGLES.map((a) => polarToXY(a, R * level));
-  return pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + 'Z';
+  return (
+    pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + 'Z'
+  );
 }
 
 export function RadarChart({ scores }: Props) {
@@ -61,12 +63,26 @@ export function RadarChart({ scores }: Props) {
       {ANGLES.map((a, i) => {
         const ep = polarToXY(a, R);
         return (
-          <line key={i} x1={CX} y1={CY} x2={ep.x.toFixed(2)} y2={ep.y.toFixed(2)} stroke="#1e2535" strokeWidth={1} />
+          <line
+            key={i}
+            x1={CX}
+            y1={CY}
+            x2={ep.x.toFixed(2)}
+            y2={ep.y.toFixed(2)}
+            stroke="#1e2535"
+            strokeWidth={1}
+          />
         );
       })}
 
       {/* Data fill polygon */}
-      <polygon points={polygonPoints} fill="#00F0FF18" stroke="#00F0FF" strokeWidth={2} strokeLinejoin="round" />
+      <polygon
+        points={polygonPoints}
+        fill="#00F0FF18"
+        stroke="#00F0FF"
+        strokeWidth={2}
+        strokeLinejoin="round"
+      />
 
       {/* Data dots */}
       {dataPoints.map((p, i) => (
@@ -79,10 +95,23 @@ export function RadarChart({ scores }: Props) {
         const val = Math.max(0, Math.min(100, scores[key as ScoreGroup] ?? 50));
         return (
           <g key={key}>
-            <text x={lp.x.toFixed(2)} y={(lp.y - 4).toFixed(2)} textAnchor="middle" fill="#6b7280" fontSize={10}>
+            <text
+              x={lp.x.toFixed(2)}
+              y={(lp.y - 4).toFixed(2)}
+              textAnchor="middle"
+              fill="#6b7280"
+              fontSize={10}
+            >
               {GROUP_LABELS[key as ScoreGroup]}
             </text>
-            <text x={lp.x.toFixed(2)} y={(lp.y + 10).toFixed(2)} textAnchor="middle" fill="#00F0FF" fontSize={11} fontWeight="bold">
+            <text
+              x={lp.x.toFixed(2)}
+              y={(lp.y + 10).toFixed(2)}
+              textAnchor="middle"
+              fill="#00F0FF"
+              fontSize={11}
+              fontWeight="bold"
+            >
               {val.toFixed(0)}
             </text>
           </g>

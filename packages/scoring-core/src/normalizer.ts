@@ -7,7 +7,7 @@ import type { FeatureName, NormalizedFeatures, RawFeatures } from './types.js';
  */
 export function normalizeOne(
   value: number,
-  history: number[],   // lịch sử của chính coin, tối đa ~90 obs
+  history: number[], // lịch sử của chính coin, tối đa ~90 obs
   population: number[], // tất cả coin trong universe cùng ngày D
 ): number {
   return normalizeFeature(value, history, population);

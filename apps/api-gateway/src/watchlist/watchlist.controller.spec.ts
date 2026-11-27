@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { HttpException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { ClientProxy } from '@nestjs/microservices';
 import { of, throwError } from 'rxjs';
 import { SERVICES, WATCHLIST_PATTERNS } from '@repo/contracts';
@@ -31,7 +32,14 @@ describe('WatchlistController', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [WatchlistController],
-      providers: [{ provide: SERVICES.USER, useValue: userClient }],
+      providers: [
+        { provide: SERVICES.USER, useValue: userClient },
+        // JwtAuthGuard (class-level @UseGuards) needs JwtService to instantiate.
+        // These unit tests call handlers directly, so the guards never execute;
+        // a stub is enough to satisfy DI. Guard behaviour is covered by
+        // jwt-auth.guard.spec.ts / ownership.guard.spec.ts.
+        { provide: JwtService, useValue: { verify: jest.fn() } },
+      ],
     }).compile();
 
     controller = module.get(WatchlistController);
@@ -57,10 +65,10 @@ describe('WatchlistController', () => {
     it('sends WATCHLIST_PATTERNS.ADD with userId and symbol', async () => {
       userClient.send.mockReturnValue(of(mockItem));
       const result = await controller.add(USER_ID, { symbol: 'BTC' });
-      expect(userClient.send).toHaveBeenCalledWith(
-        WATCHLIST_PATTERNS.ADD,
-        { userId: USER_ID, symbol: 'BTC' },
-      );
+      expect(userClient.send).toHaveBeenCalledWith(WATCHLIST_PATTERNS.ADD, {
+        userId: USER_ID,
+        symbol: 'BTC',
+      });
       expect(result).toEqual(mockItem);
     });
 
@@ -68,7 +76,9 @@ describe('WatchlistController', () => {
       userClient.send.mockReturnValue(
         throwError(() => ({ statusCode: 409, message: 'BTC already in watchlist' })),
       );
-      await expect(controller.add(USER_ID, { symbol: 'BTC' })).rejects.toBeInstanceOf(HttpException);
+      await expect(controller.add(USER_ID, { symbol: 'BTC' })).rejects.toBeInstanceOf(
+        HttpException,
+      );
     });
   });
 
@@ -76,10 +86,10 @@ describe('WatchlistController', () => {
     it('sends WATCHLIST_PATTERNS.REMOVE', async () => {
       userClient.send.mockReturnValue(of({ userId: USER_ID, symbol: 'BTC' }));
       await controller.remove(USER_ID, 'BTC');
-      expect(userClient.send).toHaveBeenCalledWith(
-        WATCHLIST_PATTERNS.REMOVE,
-        { userId: USER_ID, symbol: 'BTC' },
-      );
+      expect(userClient.send).toHaveBeenCalledWith(WATCHLIST_PATTERNS.REMOVE, {
+        userId: USER_ID,
+        symbol: 'BTC',
+      });
     });
 
     it('throws HttpException on NOT_FOUND', async () => {
@@ -94,10 +104,10 @@ describe('WatchlistController', () => {
     it('sends WATCHLIST_PATTERNS.GET_ALERT_CONFIG', async () => {
       userClient.send.mockReturnValue(of(mockAlertConfig));
       const result = await controller.getAlertConfig(USER_ID, 'BTC');
-      expect(userClient.send).toHaveBeenCalledWith(
-        WATCHLIST_PATTERNS.GET_ALERT_CONFIG,
-        { userId: USER_ID, symbol: 'BTC' },
-      );
+      expect(userClient.send).toHaveBeenCalledWith(WATCHLIST_PATTERNS.GET_ALERT_CONFIG, {
+        userId: USER_ID,
+        symbol: 'BTC',
+      });
       expect(result).toEqual(mockAlertConfig);
     });
 
@@ -115,10 +125,12 @@ describe('WatchlistController', () => {
         minPumpScore: 80,
         isActive: true,
       });
-      expect(userClient.send).toHaveBeenCalledWith(
-        WATCHLIST_PATTERNS.UPSERT_ALERT_CONFIG,
-        { userId: USER_ID, symbol: 'BTC', minPumpScore: 80, isActive: true },
-      );
+      expect(userClient.send).toHaveBeenCalledWith(WATCHLIST_PATTERNS.UPSERT_ALERT_CONFIG, {
+        userId: USER_ID,
+        symbol: 'BTC',
+        minPumpScore: 80,
+        isActive: true,
+      });
       expect(result).toEqual(mockAlertConfig);
     });
 

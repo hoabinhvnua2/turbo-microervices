@@ -6,7 +6,7 @@ import { DEFAULT_MODEL_CONFIG } from '@repo/scoring-core';
 
 const prismaMock = {
   score: { findMany: jest.fn() },
-  signal: { findFirst: jest.fn(), create: jest.fn() },
+  signal: { findFirst: jest.fn(), create: jest.fn(), findMany: jest.fn() },
 };
 
 const eventsMock = { emit: jest.fn() };
@@ -48,6 +48,7 @@ describe('SignalProcessor', () => {
     jest.clearAllMocks();
     prismaMock.signal.create.mockResolvedValue({ id: 'sig-1' });
     prismaMock.signal.findFirst.mockResolvedValue(null); // no cooldown by default
+    prismaMock.signal.findMany.mockResolvedValue([]); // H-4: chưa có signal nào cho ngày D
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -59,15 +60,22 @@ describe('SignalProcessor', () => {
     processor = module.get(SignalProcessor);
   });
 
-  const makeJob = (name: string, date = '2024-04-01') => ({
-    name,
-    data: { runId: 'test-run', date: new Date(date).toISOString() },
-  } as any);
+  const makeJob = (name: string, date = '2024-04-01') =>
+    ({
+      name,
+      data: { runId: 'test-run', date: new Date(date).toISOString() },
+    }) as any;
 
   it('creates Signal when conditions met (score >= 75, regime >= 0.5, activeGroups >= 2)', async () => {
     // Score 80, regime 1.0, sub-scores all > 55 → 5 active groups
     prismaMock.score.findMany.mockResolvedValue([
-      makeScore('NEAR', 80, { technicalScore: 70, derivativesScore: 65, onchainScore: 60, narrativeScore: 58, fundamentalScore: 56 }),
+      makeScore('NEAR', 80, {
+        technicalScore: 70,
+        derivativesScore: 65,
+        onchainScore: 60,
+        narrativeScore: 58,
+        fundamentalScore: 56,
+      }),
     ]);
 
     await processor.process(makeJob(JOB_NAMES.FIRE_SIGNAL));
@@ -84,11 +92,11 @@ describe('SignalProcessor', () => {
     // Others are 50 (neutral — within 5 of 50 → not active)
     prismaMock.score.findMany.mockResolvedValue([
       makeScore('NEAR', 80, {
-        technicalScore: 70,    // active (70-50=20>5)
-        derivativesScore: 65,  // active (65-50=15>5)
-        onchainScore: 50,      // neutral
-        narrativeScore: 52,    // within 5 → not active
-        fundamentalScore: 50,  // neutral
+        technicalScore: 70, // active (70-50=20>5)
+        derivativesScore: 65, // active (65-50=15>5)
+        onchainScore: 50, // neutral
+        narrativeScore: 52, // within 5 → not active
+        fundamentalScore: 50, // neutral
         regimeFactor: 1.0,
       }),
     ]);
@@ -174,6 +182,26 @@ describe('SignalProcessor', () => {
 
     await processor.process(makeJob(JOB_NAMES.FIRE_SIGNAL));
 
+    expect(eventsMock.emit).not.toHaveBeenCalled();
+  });
+
+  it('H-4: create Signal gắn dateD = ngày D canonical (UTC-midnight)', async () => {
+    prismaMock.score.findMany.mockResolvedValue([makeScore('NEAR', 80)]);
+
+    await processor.process(makeJob(JOB_NAMES.FIRE_SIGNAL, '2024-04-01'));
+
+    const data = prismaMock.signal.create.mock.calls[0][0].data;
+    expect(data.dateD).toEqual(new Date('2024-04-01T00:00:00.000Z'));
+  });
+
+  it('H-4 idempotency: bỏ qua coin đã có signal cho ngày D (retry-safe)', async () => {
+    prismaMock.score.findMany.mockResolvedValue([makeScore('NEAR', 80)]);
+    // đã có signal cho NEAR trong ngày D
+    prismaMock.signal.findMany.mockResolvedValue([{ symbol: 'NEAR' }]);
+
+    await processor.process(makeJob(JOB_NAMES.FIRE_SIGNAL));
+
+    expect(prismaMock.signal.create).not.toHaveBeenCalled();
     expect(eventsMock.emit).not.toHaveBeenCalled();
   });
 });

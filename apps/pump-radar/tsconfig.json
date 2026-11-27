@@ -2,11 +2,7 @@
   "extends": "@repo/typescript-config/nestjs.json",
   "compilerOptions": {
     "outDir": "dist",
-    "rootDir": "src",
-    "paths": {
-      "@repo/scoring-core": ["../../packages/scoring-core/src/index.ts"],
-      "@repo/contracts": ["../../packages/contracts/src/index.ts"]
-    }
+    "rootDir": "src"
   },
   "include": ["src"],
   "exclude": ["node_modules", "dist"]

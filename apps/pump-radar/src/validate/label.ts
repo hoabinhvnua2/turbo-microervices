@@ -40,7 +40,7 @@ export function computeLabel(
   coinCloses: readonly number[],
   btcCloses: readonly number[],
   i: number,
-  threshold = 0.30,
+  threshold = 0.3,
   horizon = 14,
 ): 0 | 1 {
   return maxRunupVsBtc(coinCloses, btcCloses, i, horizon) >= threshold ? 1 : 0;
@@ -53,7 +53,7 @@ export function computeLabel(
 export function computeUniverseLabels(
   coins: { symbol: string; coinCloses: readonly number[]; btcCloses: readonly number[] }[],
   i: number,
-  threshold = 0.30,
+  threshold = 0.3,
   horizon = 14,
 ): Record<string, 0 | 1> {
   const result: Record<string, 0 | 1> = {};

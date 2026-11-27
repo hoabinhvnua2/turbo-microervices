@@ -6,6 +6,7 @@ import { computePumpScore, computeRegimeFactor, DEFAULT_MODEL_CONFIG } from '@re
 import type { ModelConfig, NormalizedFeatures } from '@repo/scoring-core';
 import { FeatureStoreService } from '../../feature-store/feature-store.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { Prisma } from '../../generated/prisma';
 
 export interface ScoreJobData {
   runId: string;
@@ -44,9 +45,7 @@ export class ScoreProcessor extends WorkerHost {
     // Get BTC closes for regime computation
     const btcCloses = await this.featureStore.getBtcClosesAsOf(date, 60);
     const regimeFactor =
-      btcCloses.length >= 50
-        ? computeRegimeFactor(btcCloses, btcCloses.length - 1)
-        : 1.0; // default risk-on if insufficient data
+      btcCloses.length >= 50 ? computeRegimeFactor(btcCloses, btcCloses.length - 1) : 1.0; // default risk-on if insufficient data
 
     // Get normalized snapshots of universe
     const snapshots = await this.featureStore.getLatestSnapshots(date);
@@ -55,8 +54,13 @@ export class ScoreProcessor extends WorkerHost {
       return;
     }
 
-    const scores = [...snapshots.entries()].map(([symbol, features]) => {
-      const result = computePumpScore(features as NormalizedFeatures, regimeFactor, config);
+    const scores = [...snapshots.entries()].map(([symbol, { features, confidences }]) => {
+      const result = computePumpScore(
+        features as NormalizedFeatures,
+        regimeFactor,
+        config,
+        confidences,
+      );
       return {
         symbol,
         date,
@@ -76,19 +80,34 @@ export class ScoreProcessor extends WorkerHost {
 
     // Sort + assign rank
     scores.sort((a, b) => b.pumpScore - a.pumpScore);
-    scores.forEach((s, i) => { s.rank = i + 1; });
+    scores.forEach((s, i) => {
+      s.rank = i + 1;
+    });
 
-    // Upsert to DB
-    await Promise.all(
+    // H-3: upsert atomic trong 1 transaction — scores của ngày D ghi all-or-nothing,
+    // downstream signal không đọc được bảng rank nửa vời.
+    await this.prisma.$transaction(
       scores.map((s) =>
         this.prisma.score.upsert({
-          where: { symbol_date_modelVersion: { symbol: s.symbol, date: s.date, modelVersion: s.modelVersion } },
-          create: { ...s, reasons: s.reasons as any },
-          update: { pumpScore: s.pumpScore, rank: s.rank, reasons: s.reasons as any },
+          where: {
+            symbol_date_modelVersion: {
+              symbol: s.symbol,
+              date: s.date,
+              modelVersion: s.modelVersion,
+            },
+          },
+          create: { ...s, reasons: s.reasons as unknown as Prisma.InputJsonValue },
+          update: {
+            pumpScore: s.pumpScore,
+            rank: s.rank,
+            reasons: s.reasons as unknown as Prisma.InputJsonValue,
+          },
         }),
       ),
     );
 
-    this.logger.log(`[${runId}] scored ${scores.length} coins, top: ${scores[0]?.symbol} (${scores[0]?.pumpScore.toFixed(1)})`);
+    this.logger.log(
+      `[${runId}] scored ${scores.length} coins, top: ${scores[0]?.symbol} (${scores[0]?.pumpScore.toFixed(1)})`,
+    );
   }
 }

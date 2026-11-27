@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { HttpError, httpGetJson } from './http';
 
 /**
  * CoinGlass collector — exchange netflow data.
@@ -32,28 +33,23 @@ export class CoinGlassCollectorService {
    */
   async fetchExchangeNetflow(symbol: string): Promise<number | null> {
     try {
-      const res = await fetch(
+      const body = await httpGetJson<{
+        code?: string;
+        data?: { netflowChangePercent?: number | null };
+      }>(
         `${CoinGlassCollectorService.BASE}/exchange_balance?symbol=${encodeURIComponent(symbol)}`,
         { headers: this.buildHeaders() },
       );
-      if (res.status === 401 || res.status === 403) {
-        this.logger.debug(`CoinGlass ${symbol}: auth error — set COINGLASS_API_KEY`);
-        return null;
-      }
-      if (!res.ok) {
-        this.logger.debug(`CoinGlass ${symbol}: HTTP ${res.status}`);
-        return null;
-      }
-      const body = (await res.json()) as {
-        code?: string;
-        data?: { netflowChangePercent?: number | null };
-      };
       if (body.code !== '0' || !body.data) return null;
       const val = body.data.netflowChangePercent;
       if (val === null || val === undefined || !isFinite(val)) return null;
       return val / 100; // convert % → decimal
     } catch (err) {
-      this.logger.debug(`CoinGlass ${symbol}: ${(err as Error).message}`);
+      if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
+        this.logger.debug(`CoinGlass ${symbol}: auth error — set COINGLASS_API_KEY`);
+      } else {
+        this.logger.debug(`CoinGlass ${symbol}: ${(err as Error).message}`);
+      }
       return null;
     }
   }

@@ -1,4 +1,4 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { TelegramService } from './telegram.service';
 import type { CoinSignalFiredEvent } from '@repo/contracts';
@@ -21,10 +21,7 @@ function makeService(token?: string, chatId?: string) {
     }),
   };
   return Test.createTestingModule({
-    providers: [
-      TelegramService,
-      { provide: ConfigService, useValue: configMock },
-    ],
+    providers: [TelegramService, { provide: ConfigService, useValue: configMock }],
   }).compile();
 }
 
@@ -99,16 +96,47 @@ describe('TelegramService', () => {
       );
     });
 
-    it('không throw khi bot.api.sendMessage fails — degrade gracefully', async () => {
+    it('không throw khi bot.api.sendMessage fails — retry rồi degrade gracefully', async () => {
+      // backoff instant để test nhanh
+      jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => {
+        fn();
+        return 0 as unknown as NodeJS.Timeout;
+      }) as typeof setTimeout);
+
       const module = await makeService('test-token', '-100123');
       const service = module.get(TelegramService);
       service.onModuleInit();
 
-      (service as any).bot = {
-        api: { sendMessage: jest.fn().mockRejectedValue(new Error('Network error')) },
-      };
+      const sendMessageMock = jest.fn().mockRejectedValue(new Error('Network error'));
+      (service as any).bot = { api: { sendMessage: sendMessageMock } };
 
       await expect(service.sendSignalAlert(mockEvent)).resolves.toBeUndefined();
+      // thử lại đủ 3 lần trước khi bỏ cuộc
+      expect(sendMessageMock).toHaveBeenCalledTimes(3);
+
+      jest.restoreAllMocks();
+    });
+
+    it('thành công ở lần retry thứ 2 — không throw, chỉ gửi 1 message', async () => {
+      jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => {
+        fn();
+        return 0 as unknown as NodeJS.Timeout;
+      }) as typeof setTimeout);
+
+      const module = await makeService('test-token', '-100123');
+      const service = module.get(TelegramService);
+      service.onModuleInit();
+
+      const sendMessageMock = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('503'))
+        .mockResolvedValueOnce({});
+      (service as any).bot = { api: { sendMessage: sendMessageMock } };
+
+      await expect(service.sendSignalAlert(mockEvent)).resolves.toBeUndefined();
+      expect(sendMessageMock).toHaveBeenCalledTimes(2);
+
+      jest.restoreAllMocks();
     });
   });
 });

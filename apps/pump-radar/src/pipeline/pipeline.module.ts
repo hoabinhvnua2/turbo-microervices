@@ -1,8 +1,9 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
-import { ClientsModule } from '@nestjs/microservices';
+import { ClientsModule, Transport } from '@nestjs/microservices';
 import { QUEUES, SERVICES } from '@repo/contracts';
-import { PipelineService } from './pipeline.service';
+import { PipelineService, PIPELINE_FLOW } from './pipeline.service';
 import { PipelineScheduler } from './pipeline.scheduler';
 import { IngestProcessor } from './processors/ingest.processor';
 import { NormalizeProcessor } from './processors/normalize.processor';
@@ -15,10 +16,27 @@ import { CollectorsModule } from '../collectors/collectors.module';
 @Module({
   imports: [
     BullModule.registerQueue({ name: QUEUES.PIPELINE }),
+    BullModule.registerFlowProducer({ name: PIPELINE_FLOW }),
     FeatureStoreModule,
     CollectorsModule,
-    // Re-export ClientProxy từ AppModule để SignalProcessor inject được
-    ClientsModule,
+    // Redis publisher — SignalProcessor emit domain events tới notification-service
+    ClientsModule.registerAsync([
+      {
+        name: SERVICES.NOTIFICATION,
+        inject: [ConfigService],
+        useFactory: (config: ConfigService) => {
+          const url = new URL(config.getOrThrow<string>('REDIS_URL'));
+          return {
+            transport: Transport.REDIS,
+            options: {
+              host: url.hostname,
+              port: Number(url.port || 6379),
+              password: url.password || undefined,
+            },
+          };
+        },
+      },
+    ]),
   ],
   providers: [
     PipelineService,

@@ -68,8 +68,7 @@ export default async function HomePage() {
                 }}
               >
                 <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                  <strong>{u.name}</strong>{' '}
-                  <span style={{ color: '#6b7280' }}>{u.email}</span>
+                  <strong>{u.name}</strong> <span style={{ color: '#6b7280' }}>{u.email}</span>
                 </span>
                 <form action={deleteUser.bind(null, u.id)}>
                   <Button variant="danger" type="submit">

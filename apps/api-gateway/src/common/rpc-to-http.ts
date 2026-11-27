@@ -1,6 +1,8 @@
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { isRpcErrorPayload } from '@repo/contracts';
 import { Observable, catchError, firstValueFrom, throwError, timeout } from 'rxjs';
+
+const logger = new Logger('RpcToHttp');
 
 /**
  * Await a ClientProxy response and translate RPC errors into HTTP errors.
@@ -26,6 +28,10 @@ export function rpc<T>(source$: Observable<T>, ms = 5000): Promise<T> {
             () => new HttpException('Upstream service unavailable', HttpStatus.SERVICE_UNAVAILABLE),
           );
         }
+        // Unknown/unexpected error shape: log the real cause server-side so it is
+        // not swallowed, but return a generic message to the client (never leak
+        // internal error details through the 502).
+        logger.error('Unexpected RPC error mapped to 502 BAD_GATEWAY', err as Error);
         return throwError(
           () => new HttpException('Upstream service error', HttpStatus.BAD_GATEWAY),
         );

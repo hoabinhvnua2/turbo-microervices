@@ -1,22 +1,29 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { CoinGlassCollectorService } from './coinglass-collector.service';
+import { resetHttpState } from './http';
 
 const makeConfig = (key?: string) => ({
   get: jest.fn().mockReturnValue(key),
 });
 
-const okBody = (netflowChangePercent: number) => ({
-  ok: true,
-  status: 200,
-  json: jest.fn().mockResolvedValue({ code: '0', data: { netflowChangePercent } }),
-} as any);
+const res = (ok: boolean, status: number, data: unknown) =>
+  ({
+    ok,
+    status,
+    headers: { get: () => null },
+    text: jest.fn().mockResolvedValue(typeof data === 'string' ? data : JSON.stringify(data)),
+  }) as any;
+
+const okBody = (netflowChangePercent: number) =>
+  res(true, 200, { code: '0', data: { netflowChangePercent } });
 
 describe('CoinGlassCollectorService', () => {
   let service: CoinGlassCollectorService;
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(async () => {
+    resetHttpState();
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         CoinGlassCollectorService,
@@ -25,10 +32,16 @@ describe('CoinGlassCollectorService', () => {
     }).compile();
     service = module.get(CoinGlassCollectorService);
     fetchSpy = jest.spyOn(globalThis, 'fetch');
-    jest.spyOn(globalThis, 'setTimeout').mockImplementation((fn: any) => { fn(); return 0 as any; });
+    jest.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+      fn();
+      return 0 as unknown as NodeJS.Timeout;
+    }) as typeof setTimeout);
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    resetHttpState();
+  });
 
   describe('fetchExchangeNetflow', () => {
     it('converts netflowChangePercent to decimal (÷100)', async () => {
@@ -38,25 +51,22 @@ describe('CoinGlassCollectorService', () => {
     });
 
     it('returns null when API code is not "0"', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        json: jest.fn().mockResolvedValue({ code: '1', message: 'error' }),
-      } as any);
+      fetchSpy.mockResolvedValue(res(true, 200, { code: '1', message: 'error' }));
       expect(await service.fetchExchangeNetflow('ETH')).toBeNull();
     });
 
     it('returns null on 401 (auth error)', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 401 } as any);
+      fetchSpy.mockResolvedValue(res(false, 401, ''));
       expect(await service.fetchExchangeNetflow('SOL')).toBeNull();
     });
 
     it('returns null on 403 (auth error)', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 403 } as any);
+      fetchSpy.mockResolvedValue(res(false, 403, ''));
       expect(await service.fetchExchangeNetflow('SOL')).toBeNull();
     });
 
     it('returns null on other HTTP errors', async () => {
-      fetchSpy.mockResolvedValue({ ok: false, status: 404 } as any);
+      fetchSpy.mockResolvedValue(res(false, 404, ''));
       expect(await service.fetchExchangeNetflow('SOL')).toBeNull();
     });
 
@@ -66,10 +76,9 @@ describe('CoinGlassCollectorService', () => {
     });
 
     it('returns null when netflowChangePercent is null', async () => {
-      fetchSpy.mockResolvedValue({
-        ok: true,
-        json: jest.fn().mockResolvedValue({ code: '0', data: { netflowChangePercent: null } }),
-      } as any);
+      fetchSpy.mockResolvedValue(
+        res(true, 200, { code: '0', data: { netflowChangePercent: null } }),
+      );
       expect(await service.fetchExchangeNetflow('SOL')).toBeNull();
     });
 
@@ -90,9 +99,7 @@ describe('CoinGlassCollectorService', () => {
     });
 
     it('omits symbols where fetch returns null', async () => {
-      fetchSpy
-        .mockResolvedValueOnce(okBody(-2.0))
-        .mockResolvedValueOnce({ ok: false, status: 404 } as any);
+      fetchSpy.mockResolvedValueOnce(okBody(-2.0)).mockResolvedValueOnce(res(false, 404, ''));
 
       const result = await service.fetchExchangeNetflows(['SOL', 'NEAR']);
       expect(result.has('SOL')).toBe(true);

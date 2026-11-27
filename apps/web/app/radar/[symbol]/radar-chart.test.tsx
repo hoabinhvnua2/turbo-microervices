@@ -35,7 +35,13 @@ describe('RadarChart', () => {
   });
 
   it('clamps values over 100 to 100', () => {
-    const overScores = { technical: 120, derivatives: 200, onchain: 50, narrative: 50, fundamental: 50 };
+    const overScores = {
+      technical: 120,
+      derivatives: 200,
+      onchain: 50,
+      narrative: 50,
+      fundamental: 50,
+    };
     const { container } = render(<RadarChart scores={overScores} />);
     // Both technical and derivatives should show 100 (clamped)
     const texts = container.querySelectorAll('text');

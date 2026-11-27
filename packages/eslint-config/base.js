@@ -4,7 +4,7 @@ import tseslint from 'typescript-eslint';
 
 /** Shared base config for every package in the monorepo. */
 export const config = tseslint.config(
-  { ignores: ['dist/**', '.next/**', 'node_modules/**', '*.config.*'] },
+  { ignores: ['dist/**', '.next/**', 'node_modules/**', '**/generated/**', '*.config.*'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   prettier,

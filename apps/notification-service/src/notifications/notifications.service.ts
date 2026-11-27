@@ -16,11 +16,19 @@ export class NotificationsService {
     this.logger.log(`User ${event.id} deleted at ${event.occurredAt}`);
   }
 
-  /** Xử lý signal từ pump-radar → gửi Telegram alert. */
+  /**
+   * Xử lý signal từ pump-radar → gửi Telegram alert.
+   * Không bao giờ throw: event handler không được crash dù alert lỗi
+   * (TelegramService đã tự degrade, đây là lớp phòng vệ thứ hai).
+   */
   async handleSignal(event: CoinSignalFiredEvent): Promise<void> {
     this.logger.log(
       `Signal received: ${event.symbol} score=${event.pumpScore.toFixed(1)} severity=${event.severity}`,
     );
-    await this.telegram.sendSignalAlert(event);
+    try {
+      await this.telegram.sendSignalAlert(event);
+    } catch (err) {
+      this.logger.error(`handleSignal — alert lỗi, bỏ qua: ${(err as Error).message}`);
+    }
   }
 }

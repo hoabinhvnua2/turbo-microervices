@@ -10,9 +10,11 @@ import {
   Query,
 } from '@nestjs/common';
 import { CollectorHealthService } from './collector-health.service';
-import { ModelCalibrationService, CreateModelConfigInput } from './model-calibration.service';
+import { ModelCalibrationService } from './model-calibration.service';
 import { DataQualityService } from './data-quality.service';
 import { ScoringService } from '../scoring/scoring.service';
+import { CreateModelConfigDto } from './create-model-config.dto';
+import { ClampOutlierDto } from './clamp-outlier.dto';
 
 @Controller()
 export class MonitoringController {
@@ -26,9 +28,7 @@ export class MonitoringController {
   // ─── P5-1: Monitor dashboard ──────────────────────────────────────────────
 
   @Get('metrics/monitor')
-  getMonitor(
-    @Query('driftDays', new DefaultValuePipe(14), ParseIntPipe) driftDays: number,
-  ) {
+  getMonitor(@Query('driftDays', new DefaultValuePipe(14), ParseIntPipe) driftDays: number) {
     return this.scoring.getMonitorMetrics(driftDays);
   }
 
@@ -50,7 +50,7 @@ export class MonitoringController {
   }
 
   @Post('model-config')
-  createModelConfig(@Body() body: CreateModelConfigInput) {
+  createModelConfig(@Body() body: CreateModelConfigDto) {
     return this.calibration.createConfig(body);
   }
 
@@ -61,20 +61,14 @@ export class MonitoringController {
   }
 
   @Get('model-config/compare')
-  compareModelVersions(
-    @Query('versionA') versionA: string,
-    @Query('versionB') versionB: string,
-  ) {
+  compareModelVersions(@Query('versionA') versionA: string, @Query('versionB') versionB: string) {
     return this.calibration.compareVersions(versionA, versionB);
   }
 
   // ─── P5-4: Data quality ───────────────────────────────────────────────────
 
   @Get('metrics/quality/gaps')
-  getDataGaps(
-    @Query('from') from: string,
-    @Query('to') to: string,
-  ) {
+  getDataGaps(@Query('from') from: string, @Query('to') to: string) {
     return this.quality.getDataGapReport(new Date(from), new Date(to));
   }
 
@@ -88,9 +82,7 @@ export class MonitoringController {
 
   @Post('metrics/quality/clamp')
   @HttpCode(200)
-  clampOutlier(
-    @Body() body: { featureId: string; featureName: string; windowDays?: number },
-  ) {
+  clampOutlier(@Body() body: ClampOutlierDto) {
     return this.quality.clampOutlier(body.featureId, body.featureName, body.windowDays);
   }
 }

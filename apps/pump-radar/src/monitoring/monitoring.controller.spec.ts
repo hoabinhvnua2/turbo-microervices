@@ -37,10 +37,10 @@ describe('MonitoringController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [MonitoringController],
       providers: [
-        { provide: ScoringService,             useValue: scoringMock },
-        { provide: CollectorHealthService,     useValue: healthMock },
-        { provide: ModelCalibrationService,    useValue: calibrationMock },
-        { provide: DataQualityService,         useValue: qualityMock },
+        { provide: ScoringService, useValue: scoringMock },
+        { provide: CollectorHealthService, useValue: healthMock },
+        { provide: ModelCalibrationService, useValue: calibrationMock },
+        { provide: DataQualityService, useValue: qualityMock },
       ],
     }).compile();
     controller = module.get(MonitoringController);

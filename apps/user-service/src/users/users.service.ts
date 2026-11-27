@@ -1,6 +1,8 @@
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
-import { Prisma, type User } from '@prisma/client';
+import { randomBytes } from 'node:crypto';
+import * as bcrypt from 'bcryptjs';
+import { Prisma, type User } from '../generated/prisma';
 import {
   EVENTS,
   SERVICES,
@@ -44,7 +46,11 @@ export class UsersService {
 
   async create(input: CreateUserInput): Promise<UserDto> {
     try {
-      const user = await this.prisma.user.create({ data: input });
+      // Admin/demo path: no password supplied. Store an unusable random hash so the
+      // NOT NULL column is satisfied; such a user cannot log in until a password is
+      // set (password reset is out of scope). Real signups go through AuthService.
+      const passwordHash = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
+      const user = await this.prisma.user.create({ data: { ...input, passwordHash } });
       this.publish<UserCreatedEvent>(EVENTS.USER_CREATED, {
         id: user.id,
         email: user.email,

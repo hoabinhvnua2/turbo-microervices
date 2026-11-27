@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
 import { JOB_NAMES, QUEUES } from '@repo/contracts';
 import { normalizeUniverse, FEATURE_GROUP, type FeatureName } from '@repo/scoring-core';
-import type { RawFeatures, NormalizedFeatures } from '@repo/scoring-core';
+import type { RawFeatures, NormalizedFeatures, FeatureConfidences } from '@repo/scoring-core';
 import { FeatureStoreService } from '../../feature-store/feature-store.service';
 
 export interface NormalizeJobData {
@@ -38,11 +38,15 @@ export class NormalizeProcessor extends WorkerHost {
       return;
     }
 
-    // Raw features for each coin (as-of D)
+    // Raw features + per-feature confidence for each coin (as-of D)
     const universe = new Map<string, RawFeatures>();
+    const confidenceBySymbol = new Map<string, FeatureConfidences>();
     for (const symbol of symbols) {
-      const raw = await this.featureStore.getLatestFeaturesAsOf(symbol, date);
-      if (Object.keys(raw).length > 0) universe.set(symbol, raw as RawFeatures);
+      const { features, confidences } = await this.featureStore.getLatestFeaturesAsOf(symbol, date);
+      if (Object.keys(features).length > 0) {
+        universe.set(symbol, features);
+        confidenceBySymbol.set(symbol, confidences);
+      }
     }
 
     if (universe.size === 0) {
@@ -51,28 +55,31 @@ export class NormalizeProcessor extends WorkerHost {
     }
 
     // Histories batch for z-score computation
-    const histories = await this.featureStore.getUniverseHistoriesBatch(Array.from(universe.keys()), date);
+    const histories = await this.featureStore.getUniverseHistoriesBatch(
+      Array.from(universe.keys()),
+      date,
+    );
 
     // Normalize (cross-sectional barrier)
     const normalized = normalizeUniverse(universe, histories);
 
     // Confidence: high if >= 2 active feature groups, else low
     const confidenceFor = (f: NormalizedFeatures): 'high' | 'low' => {
-      const active = new Set(
-        Object.keys(f).map((k) => FEATURE_GROUP[k as FeatureName]),
-      ).size;
+      const active = new Set(Object.keys(f).map((k) => FEATURE_GROUP[k as FeatureName])).size;
       return active >= 2 ? 'high' : 'low';
     };
 
-    await Promise.all(
-      [...normalized.entries()].map(([symbol, features]) =>
-        this.featureStore.upsertSnapshot({
-          symbol,
-          scoredAt: date,
-          features,
-          confidence: confidenceFor(features),
-        }),
-      ),
+    // H-3: ghi atomic trong 1 transaction — không để snapshot nửa vời cho downstream đọc.
+    // Wide-format lưu {value, confidence} mỗi feature → scoring down-weight feature 'low'.
+    await this.featureStore.upsertSnapshotsAtomic(
+      [...normalized.entries()].map(([symbol, features]) => {
+        const conf = confidenceBySymbol.get(symbol) ?? {};
+        const cells: Record<string, { value: number; confidence: 'high' | 'low' }> = {};
+        for (const [name, value] of Object.entries(features) as [FeatureName, number][]) {
+          cells[name] = { value, confidence: conf[name] === 'low' ? 'low' : 'high' };
+        }
+        return { symbol, scoredAt: date, features: cells, confidence: confidenceFor(features) };
+      }),
     );
 
     this.logger.log(`[${runId}] normalize done: ${normalized.size} coins`);

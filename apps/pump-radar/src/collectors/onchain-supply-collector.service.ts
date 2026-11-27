@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { httpGetJson } from './http';
 
 interface LlamaProtocol {
   symbol: string;
@@ -31,12 +32,11 @@ export class OnchainSupplyCollectorService {
   async fetchStakingTvl(): Promise<Map<string, number>> {
     let protocols: LlamaProtocol[];
     try {
-      const res = await fetch(OnchainSupplyCollectorService.PROTOCOLS_URL);
-      if (!res.ok) {
-        this.logger.warn(`DefiLlama protocols: HTTP ${res.status} — skipping staking TVL`);
-        return new Map();
-      }
-      protocols = (await res.json()) as LlamaProtocol[];
+      // Shares the cache entry with DefiLlamaCollectorService — same /protocols URL.
+      protocols = await httpGetJson<LlamaProtocol[]>(OnchainSupplyCollectorService.PROTOCOLS_URL, {
+        cacheKey: 'defillama:protocols',
+        cacheTtlMs: 5 * 60_000,
+      });
     } catch (err) {
       this.logger.warn(`DefiLlama protocols error: ${(err as Error).message}`);
       return new Map();

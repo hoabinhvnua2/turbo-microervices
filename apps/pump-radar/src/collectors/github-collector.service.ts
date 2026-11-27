@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { HttpError, httpGetJson } from './http';
 
 /** Static map coin symbol → primary GitHub repo (owner/repo). */
 export const COIN_REPOS: Record<string, { owner: string; repo: string }> = {
@@ -90,21 +91,20 @@ export class GithubCollectorService {
   async fetchCommitCount(owner: string, repo: string): Promise<number | null> {
     const url = `https://api.github.com/repos/${owner}/${repo}/stats/commit_activity`;
     try {
-      const res = await fetch(url, { headers: this.buildHeaders() });
-      if (res.status === 202) {
-        // GitHub is computing stats — come back later; treat as unavailable
-        return null;
-      }
-      if (!res.ok) {
-        this.logger.debug(`GitHub ${owner}/${repo}: HTTP ${res.status}`);
-        return null;
-      }
-      const weeks = (await res.json()) as CommitActivityWeek[];
+      // 202 (GitHub still computing stats) returns an empty body → parses to a
+      // non-array and falls through to null below, same as "unavailable".
+      const weeks = await httpGetJson<CommitActivityWeek[]>(url, {
+        headers: this.buildHeaders(),
+      });
       if (!Array.isArray(weeks) || weeks.length === 0) return null;
       // Last 4 weeks ≈ 28 days
       return weeks.slice(-4).reduce((sum, w) => sum + (w.total ?? 0), 0);
     } catch (err) {
-      this.logger.debug(`GitHub ${owner}/${repo}: ${(err as Error).message}`);
+      if (err instanceof HttpError) {
+        this.logger.debug(`GitHub ${owner}/${repo}: HTTP ${err.status}`);
+      } else {
+        this.logger.debug(`GitHub ${owner}/${repo}: ${(err as Error).message}`);
+      }
       return null;
     }
   }

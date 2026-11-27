@@ -1,11 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { httpGetJson } from './http';
 
 interface CmcEvent {
   coins: Array<{ symbol: string }>;
   can_occur_before?: string; // ISO date — latest possible date
-  date_event?: string;       // ISO date — scheduled date
-  percentage?: number;       // community certainty 0-100
+  date_event?: string; // ISO date — scheduled date
+  percentage?: number; // community certainty 0-100
 }
 
 /**
@@ -49,18 +50,16 @@ export class CoinMarketCalCollectorService {
         max: '150',
         page: '1',
       });
-      const res = await fetch(`${CoinMarketCalCollectorService.BASE}?${params}`, {
-        headers: {
-          'x-api-key': apiKey,
-          'Accept-Encoding': 'deflate, gzip',
-          Accept: 'application/json',
+      const body = await httpGetJson<{ body?: CmcEvent[] }>(
+        `${CoinMarketCalCollectorService.BASE}?${params}`,
+        {
+          headers: {
+            'x-api-key': apiKey,
+            'Accept-Encoding': 'deflate, gzip',
+            Accept: 'application/json',
+          },
         },
-      });
-      if (!res.ok) {
-        this.logger.warn(`CoinMarketCal API: HTTP ${res.status}`);
-        return new Map();
-      }
-      const body = (await res.json()) as { body?: CmcEvent[] };
+      );
       events = body.body ?? [];
     } catch (err) {
       this.logger.warn(`CoinMarketCal fetch error: ${(err as Error).message}`);

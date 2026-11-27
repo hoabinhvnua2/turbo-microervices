@@ -59,13 +59,13 @@ Create a user and watch the notification-service log print the welcome-email eve
 
 ## Common commands
 
-| Command | What it does |
-| --- | --- |
-| `pnpm dev` | Run all apps (builds `@repo/contracts` first) |
-| `pnpm dev --filter=api-gateway...` | Run one app plus its dependencies |
-| `pnpm build` / `pnpm lint` / `pnpm typecheck` | Cached across the monorepo by Turborepo |
-| `pnpm --filter user-service db:studio` | Prisma Studio |
-| `docker compose --profile apps up --build` | Run the whole stack in containers |
+| Command                                       | What it does                                  |
+| --------------------------------------------- | --------------------------------------------- |
+| `pnpm dev`                                    | Run all apps (builds `@repo/contracts` first) |
+| `pnpm dev --filter=api-gateway...`            | Run one app plus its dependencies             |
+| `pnpm build` / `pnpm lint` / `pnpm typecheck` | Cached across the monorepo by Turborepo       |
+| `pnpm --filter user-service db:studio`        | Prisma Studio                                 |
+| `docker compose --profile apps up --build`    | Run the whole stack in containers             |
 
 ## Adding a new service
 

@@ -3,7 +3,7 @@ import { DataQualityService } from './data-quality.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 const FROM = new Date('2024-04-01T00:00:00.000Z');
-const TO   = new Date('2024-04-03T00:00:00.000Z');
+const TO = new Date('2024-04-03T00:00:00.000Z');
 
 const makeFeature = (id: string, symbol: string, value: number, date = FROM) => ({
   id,
@@ -28,10 +28,7 @@ describe('DataQualityService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        DataQualityService,
-        { provide: PrismaService, useValue: prismaMock },
-      ],
+      providers: [DataQualityService, { provide: PrismaService, useValue: prismaMock }],
     }).compile();
     service = module.get(DataQualityService);
   });
@@ -115,6 +112,34 @@ describe('DataQualityService', () => {
       expect(typeof outlier.zScore).toBe('number');
       expect(typeof outlier.date).toBe('string');
     });
+
+    it('robust: một outlier cực trị KHÔNG tự che (median/MAD, không bị kéo như mean/std)', async () => {
+      // 10 giá trị quanh 1.0 + 1 outlier 1000. Với mean/std, std bị outlier thổi phồng
+      // → z của chính nó ~3.0 (sát ngưỡng, dễ lọt); median/MAD cho z rất lớn → chắc chắn bắt.
+      const rows = [
+        ...Array.from({ length: 10 }, (_, i) =>
+          makeFeature(`f${i}`, `C${i}`, 1.0 + (i % 2 === 0 ? 0.01 : -0.01)),
+        ),
+        makeFeature('ext', 'EXTREME', 1000),
+      ];
+      prismaMock.feature.findMany.mockResolvedValue(rows);
+      const result = await service.detectOutliers('rsVsBtc');
+      const ext = result.find((r) => r.symbol === 'EXTREME')!;
+      expect(ext).toBeDefined();
+      expect(Math.abs(ext.zScore)).toBeGreaterThan(100); // robust z khổng lồ
+      // các giá trị bình thường quanh median không bị gắn cờ
+      expect(result.every((r) => r.symbol === 'EXTREME')).toBe(true);
+    });
+
+    it('MAD=0 (đa số trùng) vẫn bắt được 1 giá trị cực trị nhờ fallback mean-AD', async () => {
+      const rows = [
+        ...Array.from({ length: 30 }, (_, i) => makeFeature(`z${i}`, `C${i}`, 0.0)),
+        makeFeature('solo', 'SOLO', 50),
+      ];
+      prismaMock.feature.findMany.mockResolvedValue(rows);
+      const result = await service.detectOutliers('rsVsBtc');
+      expect(result.some((r) => r.symbol === 'SOLO')).toBe(true);
+    });
   });
 
   // ─── clampOutlier ─────────────────────────────────────────────────────────
@@ -130,9 +155,7 @@ describe('DataQualityService', () => {
 
     it('clamps high outlier to mean + 3σ', async () => {
       // peers mean=0, std=1 → upper bound = 3
-      const peers = Array.from({ length: 30 }, (_, i) =>
-        ({ value: i % 2 === 0 ? -0.5 : 0.5 }),
-      );
+      const peers = Array.from({ length: 30 }, (_, i) => ({ value: i % 2 === 0 ? -0.5 : 0.5 }));
       prismaMock.feature.findUnique.mockResolvedValue(makeFeature('out', 'MOON', 100));
       prismaMock.feature.findMany.mockResolvedValue(peers);
 

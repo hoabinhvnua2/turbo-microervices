@@ -1,24 +1,49 @@
 import {
   Body,
   Controller,
-  DefaultValuePipe,
   Get,
   HttpCode,
   HttpException,
   Param,
-  ParseIntPipe,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import type { ScoreDto, SignalDto } from '@repo/contracts';
+import { JwtAuthGuard } from '../common/jwt-auth.guard';
+import { AdminGuard } from '../common/admin.guard';
+import { CreateModelConfigDto } from './create-model-config.dto';
+import { ClampOutlierDto } from './clamp-outlier.dto';
+import {
+  CompareVersionsQueryDto,
+  DataGapsQueryDto,
+  HealthQueryDto,
+  LimitQueryDto,
+  MonitorQueryDto,
+  OutliersQueryDto,
+  SignalsQueryDto,
+} from './pump-radar-query.dto';
 
 const PUMP_RADAR_URL = process.env['PUMP_RADAR_URL'] ?? 'http://localhost:4002';
+/** Timeout cho mỗi call proxy sang pump-radar — tránh treo request của web. */
+const UPSTREAM_TIMEOUT_MS = 8000;
 
 async function upstream<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${PUMP_RADAR_URL}${path}`, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${PUMP_RADAR_URL}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...init?.headers },
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+  } catch (err) {
+    // Timeout (TimeoutError) hoặc lỗi mạng → 504 Gateway Timeout, không để lộ stack.
+    const msg =
+      (err as Error).name === 'TimeoutError'
+        ? `pump-radar không phản hồi trong ${UPSTREAM_TIMEOUT_MS}ms`
+        : `pump-radar không truy cập được`;
+    throw new HttpException(msg, 504);
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new HttpException(body || res.statusText, res.status);
@@ -32,10 +57,8 @@ async function upstream<T>(path: string, init?: RequestInit): Promise<T> {
 export class PumpRadarController {
   /** GET /api/coins — universe ranked by PumpScore. */
   @Get('coins')
-  getCoins(
-    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
-  ): Promise<ScoreDto[]> {
-    return upstream<ScoreDto[]>(`/scores?limit=${limit}`);
+  getCoins(@Query() q: LimitQueryDto): Promise<ScoreDto[]> {
+    return upstream<ScoreDto[]>(`/scores?limit=${q.limit}`);
   }
 
   /** GET /api/coins/:symbol — single coin latest score. */
@@ -46,11 +69,10 @@ export class PumpRadarController {
 
   /** GET /api/signals — recent signal feed. */
   @Get('signals')
-  getSignals(
-    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
-    @Query('status') status?: string,
-  ): Promise<SignalDto[]> {
-    const qs = status ? `?limit=${limit}&status=${encodeURIComponent(status)}` : `?limit=${limit}`;
+  getSignals(@Query() q: SignalsQueryDto): Promise<SignalDto[]> {
+    const qs = q.status
+      ? `?limit=${q.limit}&status=${encodeURIComponent(q.status)}`
+      : `?limit=${q.limit}`;
     return upstream<SignalDto[]>(`/signals${qs}`);
   }
 
@@ -64,19 +86,14 @@ export class PumpRadarController {
 
   /** GET /api/metrics/monitor — rolling precision windows + feature drift. */
   @Get('metrics/monitor')
-  getMonitor(
-    @Query('driftDays', new DefaultValuePipe(14), ParseIntPipe) driftDays: number,
-  ) {
-    return upstream(`/metrics/monitor?driftDays=${driftDays}`);
+  getMonitor(@Query() q: MonitorQueryDto) {
+    return upstream(`/metrics/monitor?driftDays=${q.driftDays}`);
   }
 
   /** GET /api/metrics/health — collector coverage for recent days. */
   @Get('metrics/health')
-  getHealth(
-    @Query('days', new DefaultValuePipe(7), ParseIntPipe) days: number,
-    @Query('expected', new DefaultValuePipe(60), ParseIntPipe) expected: number,
-  ) {
-    return upstream(`/metrics/health?days=${days}&expected=${expected}`);
+  getHealth(@Query() q: HealthQueryDto) {
+    return upstream(`/metrics/health?days=${q.days}&expected=${q.expected}`);
   }
 
   /** GET /api/model-config — list all model config versions. */
@@ -85,14 +102,19 @@ export class PumpRadarController {
     return upstream(`/model-config`);
   }
 
-  /** POST /api/model-config — create new model config version. */
+  /**
+   * POST /api/model-config — create new model config version.
+   * P0-6: admin-only (JwtAuthGuard + AdminGuard) — write route bóp méo pipeline.
+   */
   @Post('model-config')
-  createModelConfig(@Body() body: object) {
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  createModelConfig(@Body() body: CreateModelConfigDto) {
     return upstream(`/model-config`, { method: 'POST', body: JSON.stringify(body) });
   }
 
-  /** POST /api/model-config/:version/activate — activate a config version. */
+  /** POST /api/model-config/:version/activate — activate a config version (admin-only). */
   @Post('model-config/:version/activate')
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @HttpCode(200)
   activateModelConfig(@Param('version') version: string) {
     return upstream(`/model-config/${encodeURIComponent(version)}/activate`, { method: 'POST' });
@@ -100,35 +122,36 @@ export class PumpRadarController {
 
   /** GET /api/model-config/compare — A/B comparison. */
   @Get('model-config/compare')
-  compareModelVersions(
-    @Query('versionA') versionA: string,
-    @Query('versionB') versionB: string,
-  ) {
-    return upstream(`/model-config/compare?versionA=${encodeURIComponent(versionA)}&versionB=${encodeURIComponent(versionB)}`);
+  compareModelVersions(@Query() q: CompareVersionsQueryDto) {
+    return upstream(
+      `/model-config/compare?versionA=${encodeURIComponent(q.versionA)}&versionB=${encodeURIComponent(q.versionB)}`,
+    );
   }
 
   /** GET /api/metrics/quality/gaps — data gap report. */
   @Get('metrics/quality/gaps')
-  getDataGaps(
-    @Query('from') from: string,
-    @Query('to') to: string,
-  ) {
-    return upstream(`/metrics/quality/gaps?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+  getDataGaps(@Query() q: DataGapsQueryDto) {
+    return upstream(
+      `/metrics/quality/gaps?from=${encodeURIComponent(q.from)}&to=${encodeURIComponent(q.to)}`,
+    );
   }
 
   /** GET /api/metrics/quality/outliers — outlier detection. */
   @Get('metrics/quality/outliers')
-  getOutliers(
-    @Query('feature') feature: string,
-    @Query('window', new DefaultValuePipe(30), ParseIntPipe) window: number,
-  ) {
-    return upstream(`/metrics/quality/outliers?feature=${encodeURIComponent(feature)}&window=${window}`);
+  getOutliers(@Query() q: OutliersQueryDto) {
+    return upstream(
+      `/metrics/quality/outliers?feature=${encodeURIComponent(q.feature)}&window=${q.window}`,
+    );
   }
 
-  /** POST /api/metrics/quality/clamp — clamp a specific outlier. */
+  /**
+   * POST /api/metrics/quality/clamp — clamp a specific outlier (admin-only).
+   * P0-6: admin-only (JwtAuthGuard + AdminGuard).
+   */
   @Post('metrics/quality/clamp')
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @HttpCode(200)
-  clampOutlier(@Body() body: object) {
+  clampOutlier(@Body() body: ClampOutlierDto) {
     return upstream(`/metrics/quality/clamp`, { method: 'POST', body: JSON.stringify(body) });
   }
 }

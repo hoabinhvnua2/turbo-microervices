@@ -14,9 +14,7 @@ export class ScoringController {
   constructor(private readonly scoring: ScoringService) {}
 
   @Get('scores')
-  getScores(
-    @Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number,
-  ) {
+  getScores(@Query('limit', new DefaultValuePipe(50), ParseIntPipe) limit: number) {
     return this.scoring.getLatestScores(limit);
   }
 
@@ -40,10 +38,6 @@ export class ScoringController {
     return this.scoring.getRollingPrecision();
   }
 
-  @Get('metrics/monitor')
-  getMonitor(
-    @Query('driftDays', new DefaultValuePipe(14), ParseIntPipe) driftDays: number,
-  ) {
-    return this.scoring.getMonitorMetrics(driftDays);
-  }
+  // NOTE: GET 'metrics/monitor' sống ở MonitoringController (P5-1) để tránh
+  // route collision — cả hai controller đều @Controller() root. Xem P0-4.
 }

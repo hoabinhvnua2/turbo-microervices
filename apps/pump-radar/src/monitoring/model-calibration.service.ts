@@ -17,9 +17,22 @@ export interface AbComparisonDto {
   versionB: string;
   a: { total: number; hits: number; precision: number };
   b: { total: number; hits: number; precision: number };
-  winner: string;         // "A" | "B" | "tie"
-  liftDelta: number;      // b.precision - a.precision
+  winner: string; // "A" | "B" | "tie" | "inconclusive"
+  liftDelta: number; // b.precision - a.precision
+  // M-5(a): true when either side has < MIN_AB_SAMPLE evaluated signals → the
+  // comparison is statistically meaningless and `winner` is "inconclusive".
+  inconclusive: boolean;
+  note?: string;
 }
+
+/**
+ * M-5(a): Minimum evaluated signals per side before declaring an A/B winner.
+ * Because `Signal` carries no `modelVersion`, we attribute a signal to a version
+ * via Score.modelVersion joined by symbol + firedAt window — this is a
+ * "historical precision per version" proxy, NOT a true randomized split. With a
+ * tiny sample this proxy is noise, so we refuse to pick a winner.
+ */
+export const MIN_AB_SAMPLE = 10;
 
 export interface CreateModelConfigInput {
   version: string;
@@ -48,11 +61,24 @@ export class ModelCalibrationService {
       where: { version: input.version },
     });
     if (existing) {
-      throw new RpcException({ statusCode: HttpStatus.CONFLICT, message: `Version ${input.version} already exists` });
+      throw new RpcException({
+        statusCode: HttpStatus.CONFLICT,
+        message: `Version ${input.version} already exists`,
+      });
     }
 
     const weights = { ...DEFAULT_MODEL_CONFIG.weights, ...(input.weights ?? {}) };
     const thresholds = { ...DEFAULT_MODEL_CONFIG.thresholds, ...(input.thresholds ?? {}) };
+
+    // Trọng số nhóm phải cộng lại = 1 (± sai số nhỏ) — nếu không, re-normalize trong
+    // scoring sẽ lệch ý định cấu hình. Chặn sớm với lỗi rõ ràng.
+    const weightSum = Object.values(weights).reduce((s, w) => s + w, 0);
+    if (Math.abs(weightSum - 1) > 1e-6) {
+      throw new RpcException({
+        statusCode: HttpStatus.BAD_REQUEST,
+        message: `weights phải cộng lại = 1 (hiện ${weightSum.toFixed(4)})`,
+      });
+    }
 
     const row = await this.prisma.modelConfig.create({
       data: {
@@ -73,21 +99,31 @@ export class ModelCalibrationService {
   async activateConfig(version: string): Promise<ModelConfigDto> {
     const target = await this.prisma.modelConfig.findUnique({ where: { version } });
     if (!target) {
-      throw new RpcException({ statusCode: HttpStatus.NOT_FOUND, message: `Version ${version} not found` });
+      throw new RpcException({
+        statusCode: HttpStatus.NOT_FOUND,
+        message: `Version ${version} not found`,
+      });
     }
 
-    // Deactivate all, then activate target
-    await this.prisma.modelConfig.updateMany({ where: {}, data: { active: false } });
-    const updated = await this.prisma.modelConfig.update({
-      where: { version },
-      data: { active: true },
-    });
+    // Deactivate all + activate target trong 1 transaction — tránh cửa sổ không có
+    // config active nào (hoặc 2 active) nếu update thứ hai fail.
+    const [, updated] = await this.prisma.$transaction([
+      this.prisma.modelConfig.updateMany({ where: {}, data: { active: false } }),
+      this.prisma.modelConfig.update({ where: { version }, data: { active: true } }),
+    ]);
     return this.toDto(updated);
   }
 
   /**
-   * A/B comparison: compare precision of signals scored by versionA vs versionB.
-   * Uses the `modelVersion` field on the Score table to join to Signal via date+symbol.
+   * A/B comparison: compare precision of signals attributed to versionA vs versionB.
+   *
+   * M-5(a): `Signal` has no `modelVersion`, so we attribute a signal to a version
+   * by joining Score.modelVersion → Signal on symbol + firedAt window. This is a
+   * "historical precision per version" PROXY, not a true randomized A/B split; a
+   * signal fired on a symbol-date scored by BOTH versions can count for both.
+   * To avoid acting on noise, we return `winner: "inconclusive"` when either side
+   * has fewer than MIN_AB_SAMPLE evaluated signals, and surface a `note`.
+   * (Full fix = add `modelVersion` to the Signal schema — deferred: migration cost.)
    */
   async compareVersions(versionA: string, versionB: string): Promise<AbComparisonDto> {
     const precisionFor = async (version: string) => {
@@ -100,23 +136,33 @@ export class ModelCalibrationService {
 
       if (scoredSymbolDates.length === 0) return { total: 0, hits: 0, precision: 0 };
 
-      // Signals fired for these symbol-dates within 1 day of scoring
+      // Gom cửa sổ chấm điểm theo symbol, rồi fetch TẤT CẢ signal của các symbol đó
+      // trong 1 query (thay vì N+1 findMany/symbol-date). Mỗi signal đếm 1 lần nếu rơi
+      // vào bất kỳ cửa sổ [date, date+2d) nào của symbol tương ứng.
+      const windowsBySymbol = new Map<string, number[]>();
+      for (const { symbol, date } of scoredSymbolDates) {
+        const arr = windowsBySymbol.get(symbol) ?? [];
+        arr.push(date.getTime());
+        windowsBySymbol.set(symbol, arr);
+      }
+
+      const signals = await this.prisma.signal.findMany({
+        where: {
+          symbol: { in: [...windowsBySymbol.keys()] },
+          outcome: { not: null },
+        },
+        select: { symbol: true, firedAt: true, outcome: true },
+      });
+
       let total = 0;
       let hits = 0;
-      for (const { symbol, date } of scoredSymbolDates) {
-        const signals = await this.prisma.signal.findMany({
-          where: {
-            symbol,
-            firedAt: {
-              gte: new Date(date.getTime()),
-              lt: new Date(date.getTime() + 2 * 86_400_000),
-            },
-            outcome: { not: null },
-          },
-          select: { outcome: true },
-        });
-        total += signals.length;
-        hits += signals.filter((s) => s.outcome === 'hit').length;
+      for (const s of signals) {
+        const windows = windowsBySymbol.get(s.symbol) ?? [];
+        const f = s.firedAt.getTime();
+        const inWindow = windows.some((d) => f >= d && f < d + 2 * 86_400_000);
+        if (!inWindow) continue;
+        total += 1;
+        if (s.outcome === 'hit') hits += 1;
       }
 
       return { total, hits, precision: total > 0 ? hits / total : 0 };
@@ -124,9 +170,23 @@ export class ModelCalibrationService {
 
     const [a, b] = await Promise.all([precisionFor(versionA), precisionFor(versionB)]);
     const liftDelta = b.precision - a.precision;
-    const winner = liftDelta > 0.01 ? 'B' : liftDelta < -0.01 ? 'A' : 'tie';
 
-    return { versionA, versionB, a, b, winner, liftDelta };
+    // M-5(a): refuse to declare a winner on a statistically meaningless sample.
+    const inconclusive = a.total < MIN_AB_SAMPLE || b.total < MIN_AB_SAMPLE;
+    const winner = inconclusive
+      ? 'inconclusive'
+      : liftDelta > 0.01
+        ? 'B'
+        : liftDelta < -0.01
+          ? 'A'
+          : 'tie';
+
+    const note = inconclusive
+      ? `Insufficient evaluated signals (need ≥${MIN_AB_SAMPLE}/side; got A=${a.total}, B=${b.total}). ` +
+        `Note: this is historical precision per version (Signal has no modelVersion), not a randomized A/B split.`
+      : undefined;
+
+    return { versionA, versionB, a, b, winner, liftDelta, inconclusive, note };
   }
 
   private toDto(row: any): ModelConfigDto {
@@ -136,7 +196,8 @@ export class ModelCalibrationService {
       thresholds: row.thresholds as ModelConfig['thresholds'],
       cooldownDays: row.cooldownDays,
       active: row.active,
-      createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
+      createdAt:
+        row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt),
     };
   }
 }

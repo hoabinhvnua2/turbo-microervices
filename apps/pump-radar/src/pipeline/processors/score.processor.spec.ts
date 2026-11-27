@@ -17,6 +17,8 @@ const prismaMock = {
   score: {
     upsert: jest.fn(),
   },
+  // H-3: upsert bọc trong $transaction — mock chạy tuần tự các op.
+  $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
 };
 
 describe('ScoreProcessor', () => {
@@ -36,15 +38,29 @@ describe('ScoreProcessor', () => {
     processor = module.get(ScoreProcessor);
   });
 
-  const makeJob = (name: string, date = '2024-04-01') => ({
-    name,
-    data: { runId: 'test-run', date: new Date(date).toISOString() },
-  } as any);
+  const makeJob = (name: string, date = '2024-04-01') =>
+    ({
+      name,
+      data: { runId: 'test-run', date: new Date(date).toISOString() },
+    }) as any;
 
-  // Two coins with distinct technical features that cause different scores
+  // Two coins with distinct technical features that cause different scores.
+  // getLatestSnapshots trả { features, confidences } mỗi coin.
   const snapshots = new Map([
-    ['NEAR', { rsVsBtc: 0.9, volSurge: 0.9 }],
-    ['SOL', { rsVsBtc: 0.1, volSurge: 0.1 }],
+    [
+      'NEAR',
+      {
+        features: { rsVsBtc: 0.9, volSurge: 0.9 },
+        confidences: { rsVsBtc: 'high', volSurge: 'high' },
+      },
+    ],
+    [
+      'SOL',
+      {
+        features: { rsVsBtc: 0.1, volSurge: 0.1 },
+        confidences: { rsVsBtc: 'high', volSurge: 'high' },
+      },
+    ],
   ]);
 
   // 60 BTC closes ascending (risk-on: last > SMA50)
@@ -136,6 +152,8 @@ describe('ScoreProcessor', () => {
     await processor.process(makeJob(JOB_NAMES.SCORE));
 
     expect(prismaMock.score.upsert).toHaveBeenCalledTimes(2);
+    // H-3: ghi atomic — tất cả upsert gom vào 1 $transaction
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it('early returns when snapshots is empty', async () => {

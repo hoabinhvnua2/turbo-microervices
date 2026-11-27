@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { HttpError, httpGetJson } from './http';
 
 interface NansenSmartMoneyData {
   smartBuyVolumeUsd?: number | null;
@@ -33,11 +34,37 @@ export class SmartMoneyCollectorService {
    * Privacy coins and non-EVM L1s are excluded (no meaningful smart money data).
    */
   static readonly TRACEABLE_SYMBOLS = new Set([
-    'ETH', 'LINK', 'UNI', 'AAVE', 'MKR', 'SNX', 'CRV', 'COMP', 'BAL',
-    'GRT', 'LDO', 'RPL', 'ENS', '1INCH', 'YFI', 'SUSHI',
-    'IMX', 'APE', 'INJ', 'PENDLE', 'ENA', 'EIGEN',
-    'PEPE', 'SHIB', 'TURBO', 'BLUR', 'LOOKS',
-    'MATIC', 'OP', 'ARB', 'WLD',
+    'ETH',
+    'LINK',
+    'UNI',
+    'AAVE',
+    'MKR',
+    'SNX',
+    'CRV',
+    'COMP',
+    'BAL',
+    'GRT',
+    'LDO',
+    'RPL',
+    'ENS',
+    '1INCH',
+    'YFI',
+    'SUSHI',
+    'IMX',
+    'APE',
+    'INJ',
+    'PENDLE',
+    'ENA',
+    'EIGEN',
+    'PEPE',
+    'SHIB',
+    'TURBO',
+    'BLUR',
+    'LOOKS',
+    'MATIC',
+    'OP',
+    'ARB',
+    'WLD',
   ]);
 
   constructor(private readonly config: ConfigService) {}
@@ -58,21 +85,11 @@ export class SmartMoneyCollectorService {
     if (!this.isTraceable(symbol)) return null;
 
     try {
-      const res = await fetch(
+      const body = await httpGetJson<NansenResponse>(
         `${SmartMoneyCollectorService.BASE}?symbol=${encodeURIComponent(symbol.toUpperCase())}&window=7d`,
         { headers: { 'n-api-key': key, 'Content-Type': 'application/json' } },
       );
 
-      if (res.status === 401 || res.status === 403) {
-        this.logger.warn(`Nansen ${symbol}: auth error — check NANSEN_API_KEY`);
-        return null;
-      }
-      if (!res.ok) {
-        this.logger.debug(`Nansen ${symbol}: HTTP ${res.status}`);
-        return null;
-      }
-
-      const body = (await res.json()) as NansenResponse;
       const d = body.data;
       if (!d) return null;
 
@@ -84,7 +101,11 @@ export class SmartMoneyCollectorService {
       const netflow = (buy - sell) / total;
       return isFinite(netflow) ? Math.max(-1, Math.min(1, netflow)) : null;
     } catch (err) {
-      this.logger.debug(`Nansen ${symbol}: ${(err as Error).message}`);
+      if (err instanceof HttpError && (err.status === 401 || err.status === 403)) {
+        this.logger.warn(`Nansen ${symbol}: auth error — check NANSEN_API_KEY`);
+      } else {
+        this.logger.debug(`Nansen ${symbol}: ${(err as Error).message}`);
+      }
       return null;
     }
   }
